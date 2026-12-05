@@ -1,0 +1,28 @@
+# build output / IDE
+.build/
+build/
+out/
+bin/
+obj/
+.vs/
+CMakeFiles/
+CMakeCache.txt
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.tlog
+*.log
+
+# runtime / local
+crashes/
+logs/
+state/
+*.lock
+*-dump.json
+.cache/
+
+# os
+Thumbs.db
+desktop.ini
+.DS_Store

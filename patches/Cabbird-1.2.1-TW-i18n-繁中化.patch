@@ -1,0 +1,188 @@
+--- a/apps/launcher/main.cpp
++++ b/apps/launcher/main.cpp
+@@ -2678,15 +2678,17 @@
+     DrawSettingsSection(translator, cabbird::MessageId::LauncherSectionLanguage);
+     ImGui::TextUnformatted(Text(translator, cabbird::MessageId::SettingsLanguage));
+     constexpr std::array languages{cabbird::LanguagePreference::Auto,
+-        cabbird::LanguagePreference::ZhCn, cabbird::LanguagePreference::EnUs};
++        cabbird::LanguagePreference::ZhCn, cabbird::LanguagePreference::ZhTw,
++        cabbird::LanguagePreference::EnUs};
+     const std::array labels{Text(translator, cabbird::MessageId::SettingsAutomatic),
+         Text(translator, cabbird::MessageId::SettingsSimplifiedChinese),
++        Text(translator, cabbird::MessageId::SettingsTraditionalChinese),
+         Text(translator, cabbird::MessageId::SettingsEnglish)};
+     const auto preference = cabbird::ParseLanguagePreference(snapshot.language).preference;
+     int selected = static_cast<int>(std::ranges::find(languages, preference) - languages.begin());
+     cabbird::glass::SegmentedOptions options;
+     options.height = 46.0f; options.padding_x = 26.0f; options.scale = g_launcher_dpi_scale;
+-    if (snapshot.busy) options.disabled_mask = 0x7;
++    if (snapshot.busy) options.disabled_mask = 0xF;
+     if (cabbird::glass::SegmentedControl("launcher-language", labels, selected, options))
+         actions.set_language(languages[static_cast<std::size_t>(selected)]);
+ }
+
+--- a/include/cabbird/i18n.hpp
++++ b/include/cabbird/i18n.hpp
+@@ -19,11 +19,13 @@
+     Auto,
+     EnUs,
+     ZhCn,
++    ZhTw,
+ };
+ 
+ enum class Locale : std::uint8_t {
+     EnUs,
+     ZhCn,
++    ZhTw,
+ };
+ 
+ struct LanguagePreferenceParseResult final {
+
+--- a/include/cabbird/i18n_messages.inc
++++ b/include/cabbird/i18n_messages.inc
+@@ -322,6 +322,7 @@
+ CABBIRD_I18N_MESSAGE(SettingsLanguageHint, "settings.interface.language_hint")
+ CABBIRD_I18N_MESSAGE(SettingsEnglish, "settings.option.english")
+ CABBIRD_I18N_MESSAGE(SettingsSimplifiedChinese, "settings.option.simplified_chinese")
++CABBIRD_I18N_MESSAGE(SettingsTraditionalChinese, "settings.option.traditional_chinese")
+ CABBIRD_I18N_MESSAGE(SettingsRestartRequired, "settings.restart_required")
+ CABBIRD_I18N_MESSAGE(SettingsUiRebuild, "settings.ui_rebuild")
+ CABBIRD_I18N_MESSAGE(SettingsUpdateChannelHint, "settings.updates.channel_hint")
+
+--- a/locales/host/en-US.json
++++ b/locales/host/en-US.json
+@@ -326,6 +326,7 @@
+     "settings.interface.language_hint": "Takes effect after restarting Cabbird.",
+     "settings.option.english": "English",
+     "settings.option.simplified_chinese": "Simplified Chinese",
++    "settings.option.traditional_chinese": "Traditional Chinese",
+     "settings.restart_required": "Restart required",
+     "settings.ui_rebuild": "UI rebuild",
+     "settings.updates.channel_hint": "Filters compatible catalog and update candidates.",
+
+--- a/locales/host/zh-CN.json
++++ b/locales/host/zh-CN.json
+@@ -326,6 +326,7 @@
+     "settings.interface.language_hint": "重启 Cabbird 后生效",
+     "settings.option.english": "English",
+     "settings.option.simplified_chinese": "简体中文",
++    "settings.option.traditional_chinese": "繁体中文",
+     "settings.restart_required": "需要重启",
+     "settings.ui_rebuild": "重建界面",
+     "settings.updates.channel_hint": "筛选兼容的目录和更新候选项",
+
+--- a/src/i18n/i18n.cpp
++++ b/src/i18n/i18n.cpp
+@@ -248,6 +248,7 @@
+     if (value == "auto") return {LanguagePreference::Auto, true};
+     if (value == "en-US") return {LanguagePreference::EnUs, true};
+     if (value == "zh-CN") return {LanguagePreference::ZhCn, true};
++    if (value == "zh-TW") return {LanguagePreference::ZhTw, true};
+     return {LanguagePreference::EnUs, false};
+ }
+ 
+@@ -255,7 +256,15 @@
+     LanguagePreference preference, std::string_view windows_locale_name) noexcept {
+     if (preference == LanguagePreference::EnUs) return Locale::EnUs;
+     if (preference == LanguagePreference::ZhCn) return Locale::ZhCn;
+-
++    if (preference == LanguagePreference::ZhTw) return Locale::ZhTw;
++
++    if ((windows_locale_name.size() == 5 &&
++            (StartsWithAsciiInsensitive(windows_locale_name, "zh-TW") ||
++             StartsWithAsciiInsensitive(windows_locale_name, "zh-HK") ||
++             StartsWithAsciiInsensitive(windows_locale_name, "zh-MO"))) ||
++        StartsWithAsciiInsensitive(windows_locale_name, "zh-Hant")) {
++        return Locale::ZhTw;
++    }
+     if ((windows_locale_name.size() == 5 &&
+             (StartsWithAsciiInsensitive(windows_locale_name, "zh-CN") ||
+              StartsWithAsciiInsensitive(windows_locale_name, "zh-SG"))) ||
+@@ -291,6 +300,7 @@
+ std::string_view LocaleName(Locale locale) noexcept {
+     switch (locale) {
+     case Locale::ZhCn: return "zh-CN";
++    case Locale::ZhTw: return "zh-TW";
+     case Locale::EnUs: return "en-US";
+     }
+     return "en-US";
+@@ -300,6 +310,7 @@
+     switch (preference) {
+     case LanguagePreference::Auto: return "auto";
+     case LanguagePreference::ZhCn: return "zh-CN";
++    case LanguagePreference::ZhTw: return "zh-TW";
+     case LanguagePreference::EnUs: return "en-US";
+     }
+     return "en-US";
+
+--- a/src/ui/cabbird_ui_theme.cpp
++++ b/src/ui/cabbird_ui_theme.cpp
+@@ -321,7 +321,7 @@
+     auto& ranges = symbol_blocks ? g_chinese_host_ranges : g_chinese_own_ranges;
+     if (ranges.empty()) {
+         ImFontGlyphRangesBuilder builder;
+-        builder.AddRanges(atlas.GetGlyphRangesChineseSimplifiedCommon());
++        builder.AddRanges(atlas.GetGlyphRangesChineseFull());
+         builder.AddRanges(symbol_blocks ? symbols : kGeneralPunctuation);
+         ImWchar codepoint = 0x4E00;
+         for (const ImWchar offset : kCabbirdGb2312IdeographOffsets) {
+
+--- a/src/ui/platform_host.cpp
++++ b/src/ui/platform_host.cpp
+@@ -5523,6 +5523,8 @@
+             return Text(cabbird::MessageId::SettingsEnglish);
+         case cabbird::LanguagePreference::ZhCn:
+             return Text(cabbird::MessageId::SettingsSimplifiedChinese);
++        case cabbird::LanguagePreference::ZhTw:
++            return Text(cabbird::MessageId::SettingsTraditionalChinese);
+         }
+         return Text(cabbird::MessageId::CommonUnknown);
+     }
+@@ -5798,12 +5800,14 @@
+                 Text(cabbird::MessageId::SettingsLanguageHint), "locale language", [&] {
+                     if (cabbird::glass::BeginCombo(
+                             "##value", LanguagePreferenceLabel(values.interface_language))) {
+-                        constexpr std::array<cabbird::LanguagePreference, 3> options{
++                        constexpr std::array<cabbird::LanguagePreference, 4> options{
+                             cabbird::LanguagePreference::Auto,
+                             cabbird::LanguagePreference::EnUs,
+-                            cabbird::LanguagePreference::ZhCn};
+-                        constexpr std::array<std::string_view, 3> ids{
+-                            "language-auto", "language-en-us", "language-zh-cn"};
++                            cabbird::LanguagePreference::ZhCn,
++                            cabbird::LanguagePreference::ZhTw};
++                        constexpr std::array<std::string_view, 4> ids{
++                            "language-auto", "language-en-us", "language-zh-cn",
++                            "language-zh-tw"};
+                         for (std::size_t index = 0; index < options.size(); ++index) {
+                             const std::string option = cabbird::StableDisplayLabel(
+                                 LanguagePreferenceLabel(options[index]), ids[index]);
+
+--- a/src/ui/platform_settings.cpp
++++ b/src/ui/platform_settings.cpp
+@@ -50,6 +50,7 @@
+     const std::wstring_view value(buffer.data());
+     if (value == L"auto") return LanguagePreference::Auto;
+     if (value == L"zh-CN") return LanguagePreference::ZhCn;
++    if (value == L"zh-TW") return LanguagePreference::ZhTw;
+     return LanguagePreference::EnUs;
+ }
+ 
+@@ -58,6 +59,7 @@
+     case LanguagePreference::Auto: return L"auto";
+     case LanguagePreference::EnUs: return L"en-US";
+     case LanguagePreference::ZhCn: return L"zh-CN";
++    case LanguagePreference::ZhTw: return L"zh-TW";
+     }
+     return nullptr;
+ }
+@@ -190,7 +192,7 @@
+     }
+     if (LanguagePreferenceWide(values.interface_language) == nullptr) {
+         errors.push_back({"interface.language",
+-            "Choose auto, en-US, or zh-CN."});
++            "Choose auto, en-US, zh-CN, or zh-TW."});
+     }
+     const auto validate_color = [&](const char* id, const CabbirdUiColor& color) {
+         if (!IsValidColor(color)) {
+
