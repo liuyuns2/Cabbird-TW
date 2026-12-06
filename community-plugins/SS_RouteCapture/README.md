@@ -1,10 +1,11 @@
 # SS_RouteCapture — 繁体中文（台服）本地化贡献
 
-`azur.route-capture`（作者 **Azur**）0.3.0-test 的繁体中文（台湾用语）本地化。
+`azur.route-capture`（作者 **Azur**）0.3.1-test 的繁体中文（台湾用语）本地化。
 
-> 本目录与仓库其余部分一样 **只放文本**：SS_RouteCapture 是第三方社群插件，我方仅拿到
-> 作者发布的 **binary（无源码）**，故此处不含 `plugin.dll`，只提供我方产出的
+> 本目录与仓库其余部分一样 **只放文本**：此处不含 `plugin.dll`，只提供我方产出的
 > 繁中 locale 与 dll 字符串对照记录。可直接合并到插件的 `locales/`。
+> 该插件源码已于 [`LA-Sakuya/Cabbird`](https://github.com/LA-Sakuya/Cabbird)（`AzurPlugins/`，kibo_jp 分支）开源，
+> 作者可在源码端处理 dll 内硬编码字符串；本目录按惯例仅保留文本贡献，不附源码 patch。
 
 ## 内容
 
@@ -12,7 +13,7 @@
 |---|---|
 | `locales/zh-TW.json` | 繁体 locale（`locale: zh-TW`，181 键）。插件 manifest 已声明 `cabbird.localization`，放进插件 `locales/` 即可在繁中环境加载 |
 | `locales/zh-CN.json` | 同繁体内容、`locale` 字段为 `zh-CN`，供无 zh-TW 选项的官方宿主也显示繁体；官方若已支持 zh-TW 可忽略 |
-| `RouteCapture-dll-字串對照.txt` | `plugin.dll` 内硬编码简体字符串 → 繁体 的对照（908 个相异串，多为怪物名库＋UI 状态文字） |
+| `RouteCapture-dll-字串對照.txt` | `plugin.dll` 内硬编码简体字符串 → 繁体 的对照（925 个相异串，多为怪物名库＋UI／log 状态文字；0.3.1 较 0.3.0 新增路径奇波中文名与 log 讯息，字符串数由 908 增至 925） |
 
 ## 本地化方式
 
