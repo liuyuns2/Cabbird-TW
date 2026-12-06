@@ -20,7 +20,7 @@
 | `prebuilt/Cabbird.Core.dll` | 预编译核心（已启用完整字形，约 9.9 MB，上游约 6.5 MB） |
 | `prebuilt/CabbirdLauncher.exe` | 预编译启动器（原生版本号即 1.4.1，高于上游公开发布，不触发「发现新版本」提示；本次无需 binary patch） |
 | `LICENSE` / `NOTICE` | 上游许可与声明，原样保留 |
-| `community-plugins/` | 第三方社群插件的繁中贡献（仅文本：locale＋dll 字符串对照，不含 binary）。目前：`SS_RouteCapture`（作者 Azur） |
+| `community-plugins/` | 第三方社群插件的繁中贡献（仅文本：locale＋dll 字符串对照，源码开源者另附 build 补丁，均不含 binary）。目前：`SS_RouteCapture`、`SS_Capture`（均作者 Azur） |
 
 ---
 
