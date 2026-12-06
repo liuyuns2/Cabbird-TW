@@ -6,7 +6,7 @@
 ![lang](https://img.shields.io/badge/UI-%E7%B9%81%E9%AB%94%E4%B8%AD%E6%96%87-success)
 [![sister repo: Kibo-TW](https://img.shields.io/badge/sister%20repo-Kibo--TW-ff69b4)](https://github.com/liuyuns2/Kibo-TW)
 
-本仓库是 [Cabbird Team — Cabbird](https://github.com/CabbirdAP/Cabbird)（《蓝色星原：旅谣》插件平台）的 **繁体中文（台服）整合版**，由 liuyuns2 整合，基线为上游 **v1.2.1**（tag `v1.2.1`）。
+本仓库是 [Cabbird Team — Cabbird](https://github.com/CabbirdAP/Cabbird)（《蓝色星原：旅谣》插件平台）的 **繁体中文（台服）整合版**，由 liuyuns2 整合，基线为 **1.4.1** 源码。
 上游与本仓库均采用 **AGPL-3.0-only**（见 `LICENSE`）。本仓库为修改 / 衍生作品，依 AGPL 要求公开完整源码。
 
 ---
@@ -15,16 +15,16 @@
 
 | 路径 | 内容 |
 |---|---|
-| `cabbird-1.2.1-tw-src/` | 繁体中文化后的 **完整 Cabbird 1.2.1 源码**，可直接按上游方式 build |
-| `patches/Cabbird-1.2.1-TW-i18n-繁中化.patch` | 相对上游 `v1.2.1` 的 **纯繁中化 diff**（9 个文件，可 `git apply` 到干净上游树） |
+| `cabbird-1.4.1-tw-src/` | 繁体中文化后的 **完整 Cabbird 1.4.1 源码**，可直接按上游方式 build |
+| `patches/Cabbird-1.4.1-TW-i18n-繁中化.patch` | 相对干净 1.4.1 源码的 **纯繁中化 diff**（9 个文件，可 `git apply` 到干净 1.4.1 源码树） |
 | `prebuilt/Cabbird.Core.dll` | 预编译核心（已启用完整字形，约 9.9 MB，上游约 6.5 MB） |
-| `prebuilt/CabbirdLauncher.exe` | 预编译启动器（版本号已 patch 为 1.2.1，抑制「发现新版本」更新提示） |
+| `prebuilt/CabbirdLauncher.exe` | 预编译启动器（原生版本号即 1.4.1，高于上游公开发布，不触发「发现新版本」提示；本次无需 binary patch） |
 | `LICENSE` / `NOTICE` | 上游许可与声明，原样保留 |
 | `community-plugins/` | 第三方社群插件的繁中贡献（仅文本：locale＋dll 字符串对照，不含 binary）。目前：`SS_RouteCapture`（作者 Azur） |
 
 ---
 
-## 主要改动与文件定位（source 层，相对上游 v1.2.1）
+## 主要改动与文件定位（source 层，相对干净 1.4.1 源码）
 
 核心是在 i18n 管线里 **新增一条真正的 `zh-TW` / `Locale::ZhTw` 路径**，并把字形范围改为完整字形以渲染繁体字：
 
@@ -37,13 +37,13 @@
 7. **`locales/host/en-US.json`、`locales/host/zh-CN.json`** — 新增 `settings.option.traditional_chinese` 标签。
 8. **`src/ui/cabbird_ui_theme.cpp`** — 字形范围 `GetGlyphRangesChineseSimplifiedCommon()` → `GetGlyphRangesChineseFull()`（渲染繁体字形）。
 
-套用 patch 到干净上游树：
+套用 patch 到干净 1.4.1 源码树：
 
 ```bash
-# 在上游 v1.2.1 源码树根目录
-git apply patches/Cabbird-1.2.1-TW-i18n-繁中化.patch
+# 在干净 1.4.1 源码树根目录
+git apply patches/Cabbird-1.4.1-TW-i18n-繁中化.patch
 # 或
-patch -p1 < patches/Cabbird-1.2.1-TW-i18n-繁中化.patch
+patch -p1 < patches/Cabbird-1.4.1-TW-i18n-繁中化.patch
 ```
 
 ---
@@ -54,16 +54,16 @@ patch -p1 < patches/Cabbird-1.2.1-TW-i18n-繁中化.patch
 
 - `locales/host/zh-TW.json`（由 `zh-CN.json` OpenCC 转繁生成）与各处繁体字面文字；
 - `cabbird.ini` `[Platform] Language=zh-TW`；
-- `CabbirdLauncher.exe` 版本号 binary patch（`1.0.0` fallback → `1.2.1`）+ `CabbirdLauncher.json` `autoCheck:false`；
-- 31 个内置 / 社群插件的繁体 locale 与 dll binary patch、以及整合打包。
+- `CabbirdLauncher.exe` 的更新提示抑制（1.4.1 原生版本号已高于上游公开发布，本次无需 binary patch；发布版亦不含 `CabbirdLauncher.json`）；
+- 32 个内置 / 社群插件的繁体 locale 与 dll binary patch、以及整合打包。
 
-> 完整、开箱即用的整合包（含 31 插件）为另行发布的 **Cabbird-TC-1.2.1** 成品，不在本源码仓库内。
+> 完整、开箱即用的整合包（含 32 插件）为另行发布的 **Cabbird-TC-1.4.1** 成品，不在本源码仓库内。
 
 ---
 
 ## 编译
 
-编译方式见上游说明（`cabbird-1.2.1-tw-src/README.md`）。本整合在 VS / CMake preset `windows-vs2026` 下编译通过，核心产物见 `prebuilt/`。
+编译方式见上游说明（`cabbird-1.4.1-tw-src/README.md`）。本整合在 VS / CMake preset `windows-vs2026` 下编译通过，核心产物见 `prebuilt/`。
 
 ---
 
