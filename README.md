@@ -20,7 +20,7 @@
 | `prebuilt/Cabbird.Core.dll` | 预编译核心（已启用完整字形，约 9.9 MB，上游约 6.5 MB） |
 | `prebuilt/CabbirdLauncher.exe` | 预编译启动器（原生版本号即 1.5.2，高于上游公开发布，不触发「发现新版本」提示；本次无需 binary patch） |
 | `LICENSE` / `NOTICE` | 上游许可与声明，原样保留 |
-| `community-plugins/` | 第三方社群插件的繁中贡献（仅文本：locale＋dll 字符串对照，源码开源者另附 build 补丁，均不含 binary）。目前：`SS_RouteCapture`（本版已升 0.3.11 并被上游收为内置插件）、`SS_Capture`（均作者 Azur） |
+| `community-plugins/` | 第三方社群插件的繁中贡献（仅文本：locale＋dll 字符串对照，源码开源者另附 build 补丁，均不含 binary）。目前：`SS_RouteCapture`（上游内置基准 0.3.11；Azur 独立线已对齐 **0.4.2-test**）、`SS_Capture`（均作者 Azur） |
 
 ---
 
@@ -55,7 +55,7 @@ patch -p1 < patches/Cabbird-1.5.2-TW-i18n-繁中化.patch
 - `locales/host/zh-TW.json`（由 `zh-CN.json` OpenCC 转繁生成）与各处繁体字面文字；
 - `cabbird.ini` `[Platform] Language=zh-TW`；
 - `CabbirdLauncher.exe` 的更新提示抑制（1.5.2 原生版本号已高于上游公开发布，本次无需 binary patch；发布版亦不含 `CabbirdLauncher.json`）；
-- 34 个插件（29 内置 + 5 社群）的繁体 locale 与 dll binary patch、以及整合打包（本版 **RouteCapture** 由社群插件升为上游内置 0.3.11，**DamageReplay**〔伤害重放〕升 1.2.1，RarityScan / MapMarkers 升 1.4.0、HomeInventory 升 1.2.0 等）。
+- 34 个插件（29 内置 + 5 社群）的繁体 locale 与 dll binary patch、以及整合打包（本版 **RouteCapture** 内置基准 0.3.11、独立线已对齐 Azur **0.4.2-test**，**DamageReplay**〔伤害重放〕升 1.2.1，RarityScan / MapMarkers 升 1.4.0、HomeInventory 升 1.2.0 等）。
 
 > 完整、开箱即用的整合包（含 34 插件）为另行发布的 **Cabbird-TC-1.5.2** 成品，不在本源码仓库内。
 
