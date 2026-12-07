@@ -7,27 +7,28 @@
 ![servers](https://img.shields.io/badge/%E4%BC%BA%E6%9C%8D-%E5%9C%8B%E9%9A%9B%2F%E6%97%A5%2F%E9%99%B8%20%E9%80%9A%E7%94%A8-brightgreen)
 [![sister repo: Kibo-TW](https://img.shields.io/badge/sister%20repo-Kibo--TW-ff69b4)](https://github.com/liuyuns2/Kibo-TW)
 
-**Cabbird 是《藍色星原：旅謠》的遊戲內插件平台**，用一個啟動器掛載多個插件，把各種輔助功能收在同一個中文選單裡。這裡是由 **liuyuns2** 維護的 **繁體中文（台灣用語）整合版**，內含 **35 個插件**（29 內建 ＋ 6 社群）。
+**Cabbird 是《藍色星原：旅謠》的遊戲內插件平台**，用一個啟動器掛載多個插件，把各種輔助功能收在同一個中文選單裡。這裡是由 **liuyuns2** 維護的 **繁體中文（台灣用語）整合版**，基於上游 **v1.5.4**，內含 **37 個插件**（33 內建 ＋ 4 社群）。
 
 > 🀄 **介面全繁體**，台灣用語校正過，字型用完整字形（繁體字不缺字）。
 > 🌏 **三服通用**：國際服（台港澳）／日服／陸服都能用，啟動器裡選對應客戶端即可；介面語言不受伺服器影響。
 > 🧩 可和姊妹作 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時使用（雙注入）。
+> ✅ **上游 v1.5.3 起已原生內建繁體中文**（採納了我們早期貢獻的 i18n／字形框架），本整合版因此大幅精簡，見下方〈繁體中文整合做了什麼〉。
 
 ---
 
 ## 📥 下載與安裝
 
-1. 到 **[Releases](https://github.com/liuyuns2/Cabbird-TW/releases)** 下載最新的 `Cabbird-TC-1.5.2.zip`（完整運行包，已含 35 個插件）。
+1. 到 **[Releases](https://github.com/liuyuns2/Cabbird-TW/releases)** 下載最新的 `Cabbird-TC-1.5.4.zip`（完整運行包，已含 37 個插件）。
 2. 解壓到任意資料夾（建議全英文路徑）。系統需先裝好 **Visual C++ x64 執行庫**。
 3. 執行資料夾裡的 **`CabbirdLauncher.exe`**。
 4. 在啟動器裡 **選擇客戶端**（國際／日服／陸服），確認 **啟動器目錄** 與 **遊戲目錄**（要直接含 `AzurPromilia.exe`），關閉遊戲後按 **啟動**。
-5. 進遊戲後，選單預設按 **`Insert`** 開／關。若介面仍是简体，到遊戲內 **設定 → 介面語言 → 繁體中文** 切換（本整合預設已走 `zh-TW`）。
+5. 進遊戲後，選單預設按 **`Insert`** 開／關。本整合預設已走 `zh-TW`（`cabbird.ini [Platform] Language=zh-TW`）。
 
 > 💡 更新運行包前先關遊戲和啟動器。首次執行會自動生成設定檔，發佈包不含個人設定。
 
 ## ✨ 插件亮點
 
-完整 35 個插件（29 內建 ＋ 6 社群）全部繁中。常用的幾個：
+完整 37 個插件（33 內建 ＋ 4 社群）全部繁中。常用的幾個：
 
 | 插件 | 做什麼 |
 | --- | --- |
@@ -35,22 +36,25 @@
 | **DamageReplay（傷害重放）** | 記錄並回放自己與在場隊友的傷害、事件次數 |
 | **RarityScan（稀有度掃描）** | 掃描附近奇波稀有度、分類 |
 | **MapMarkers（地圖標記）** | 地圖標記（含採集點、寶箱等） |
-| **RouteCapture（路線捕捉，內建 0.4.3）** | 星結自動捕捉，可按族／進化線／系別或整張地圖規劃路線，含自動放生、捕捉上限、自動製卡 |
-| **AutoMill（自動石磨，社群 0.1.2）** | 石磨自動把作物加工成麵粉／薯泥／醬等，可按手動目標或黑白名單排隊、做完自動領取 |
-| **HomeInventory（家園倉庫）** | 家園倉庫匯出 |
-| **AzurTeleport（傳送）** | 座標／傳送點傳送，含雷達掃描 |
-| **KiboRelease（放生）** | 批次放生（不可逆，會先確認） |
-| **KillAura（殺戮光環）** / **SkinChanger（換膚）** | 殺戮光環 ／ 本地換膚 |
+| **RouteCapture（路線捕捉，0.4.3）** | 星結自動捕捉，可按族／進化線／系別或整張地圖規劃路線，含自動放生、捕捉上限、自動製卡 |
+| **AutoMill（自動石磨，0.1.2）** | 石磨自動把作物加工成麵粉／薯泥／醬等，可按手動目標或黑白名單排隊、做完自動領取 |
+| **CharacterScale（角色模型放大）** | 放大／縮小受控角色模型，可相機跟隨 |
+| **BackgroundMute（背景靜音）** | 遊戲視窗退到背景時靜音 |
+| **AzurTeleport（傳送，社群）** | 座標／傳送點傳送，含雷達掃描 |
+| **KiboRelease（放生，社群）** | 批次放生（不可逆，會先確認） |
+| **KillAura（殺戮光環，社群）** / **SkinChanger（換膚，社群）** | 殺戮光環 ／ 本地換膚 |
 
 > 功能可用性看遊戲版本與當前場景；選單會顯示目前可用狀態與原因。部分插件為破壞性操作（捕捉＋擊殺＋放生等），彼此可能互斥，選單會提示。**遊戲更新後請用配套版本。**
 
 ## 🀄 繁體中文整合做了什麼
 
-- **真正的 `zh-TW` 語言管線**：i18n 新增 `Locale::ZhTw`，`auto` 時偵測 `zh-TW`/`zh-HK`/`zh-MO`/`zh-Hant` 都走繁體。
-- **遊戲內可選「繁體中文」**：設定頁的「介面語言」下拉多一項繁體中文。
-- **完整字形**：字形範圍改 `GetGlyphRangesChineseFull()`，繁體字不缺字。
-- **35 插件繁中**：29 內建 ＋ 6 社群插件的 locale 全部繁體；少數插件 dll 內嵌的简体字串另做同長度 binary patch。
-- **三服 profile**：國際／日／陸三服相容資料都在。
+上游 **v1.5.3 起已原生內建繁體中文**（`Locale::ZhTw`、遊戲內可選「繁體中文」、完整字形 `GetGlyphRangesChineseFull()`、host `zh-TW.json`，採納自我們早期貢獻），所以這一版整合工作已大幅下降，只剩：
+
+- **兩個上游遺漏的繁中小修正**（也已開 PR 回饋上游，見 `patches/Cabbird-1.5.4-TW-繁中化.patch`，6 個 locale 檔）：
+  - `外掛 → 插件`（台灣用語，3 處：BackgroundMute、CharacterScale）。
+  - `card.1000009` 卡名由佔位「星結卡 1000009」補成 **「無瑕的星結卡」**（RouteCapture、Capture；此卡名上游跨語言都缺）。
+- **4 個上游沒有的社群插件**：AzurTeleport、KiboRelease、KillAura、SkinChanger（locale 繁體；少數 dll 內嵌简体字串另做同長度 binary patch）。
+- **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`、整合 37 插件、清除執行期暫存與個人設定後出貨。
 
 ## 🧩 搭配 Kibo 一起用（雙注入）
 
@@ -64,16 +68,16 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 ## 🛠️ 從源碼建置
 
-- 繁中化後的 **完整 1.5.2 源碼** 在 `cabbird-1.5.2-tw-src/`，可照上游方式用 CMake preset `windows-vs2026` 建置。
-- 純繁中化 diff：`patches/Cabbird-1.5.2-TW-i18n-繁中化.patch`（9 個檔，可 `git apply` 到乾淨 1.5.2 源碼樹）。
-- 免編譯：`prebuilt/Cabbird.Core.dll`（已啟用完整字形，約 9.9 MB）、`prebuilt/CabbirdLauncher.exe`。
+- 繁中化後的 **完整 1.5.4 源碼** 在 `cabbird-1.5.4-tw-src/`，可照上游方式用 CMake preset `windows-vs2026` 建置。
+- 純繁中化 diff：`patches/Cabbird-1.5.4-TW-繁中化.patch`（6 個 locale 檔，可 `git apply -p1` 到乾淨 1.5.4 源碼樹）。
+- 免編譯：`prebuilt/Cabbird.Core.dll`、`prebuilt/CabbirdLauncher.exe`（取自上游 v1.5.4 運行包）。
 - 社群插件的繁中貢獻（文本）在 `community-plugins/`。
 
 ## 📄 授權與歸屬
 
 - 本倉庫依 **AGPL-3.0-only** 授權（見 [`LICENSE`](LICENSE)），上游 `LICENSE`／`NOTICE` 原樣保留。
 - **原專案**：Cabbird Team — [Cabbird](https://github.com/CabbirdAP/Cabbird)。
-- **現行線基線**：[CarolBcsi/Cabbird](https://github.com/CarolBcsi/Cabbird) 的 **v1.5.2**（＝`2572769996`／Yuhua Yang 維護線，fork 自 CabbirdAP/Cabbird）。
+- **現行線基線**：[CarolBcsi/Cabbird](https://github.com/CarolBcsi/Cabbird) 的 **v1.5.4**（＝`2572769996`／Yuhua Yang 維護線，fork 自 CabbirdAP/Cabbird）。
 - **繁中整合**：liuyuns2。本倉庫為繁體中文（台服）本地化衍生，不隸屬也不代表上游 Cabbird Team。
 
 ---
@@ -82,16 +86,11 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 > 本节用简体，写给**现行线上游**（CarolBcsi／`2572769996`）与**最初始上游**（Cabbird Team／CabbirdAP）。
 
-这是《蓝色星原：旅谣》Cabbird 的**繁体中文（台服）整合版**，仅做本地化与台服适配，欢迎整合回上游。
+这是《蓝色星原：旅谣》Cabbird 的**繁体中文（台服）整合版**，仅做本地化与台服适配。
 
-- **i18n/字形改动（相对干净 1.5.2 源码，共 9 个文件，完整 diff 见 `patches/Cabbird-1.5.2-TW-i18n-繁中化.patch`）**：核心是在 i18n 管线里新增一条真正的 `zh-TW`／`Locale::ZhTw` 路径，并把字形范围改为完整字形以渲染繁体：
-  1. `include/cabbird/i18n.hpp` — `LanguagePreference` 与 `Locale` 枚举加入 `ZhTw`；
-  2. `src/i18n/i18n.cpp` — 解析 `"zh-TW"`→`ZhTw`，`auto` 时侦测 `zh-TW`/`zh-HK`/`zh-MO`/`zh-Hant`；
-  3. `src/ui/platform_settings.cpp` — 设定读写 `zh-TW`、校验讯息补 `zh-TW`；
-  4. `apps/launcher/main.cpp` — 启动器语言切换加「繁体中文」，忙碌态 `disabled_mask` `0x7`→`0xF`；
-  5. `src/ui/platform_host.cpp` — 游戏内「界面语言」下拉 3→4 项，加入 `zh-TW`；
-  6. `include/cabbird/i18n_messages.inc` — 新增讯息 `SettingsTraditionalChinese`；
-  7. `locales/host/en-US.json`、`zh-CN.json` — 新增 `settings.option.traditional_chinese` 标签；
-  8. `src/ui/cabbird_ui_theme.cpp` — 字形范围 `GetGlyphRangesChineseSimplifiedCommon()`→`GetGlyphRangesChineseFull()`。
-- **打包阶段产物（不在源码树）**：host `zh-TW.json`（由 `zh-CN.json` OpenCC `s2twp` 转繁）、`cabbird.ini [Platform] Language=zh-TW`、35 插件的繁体 locale 与少数 dll 的同长度 binary patch、整合打包。
-- 依 **AGPL-3.0-only** 公开完整源码（`cabbird-1.5.2-tw-src/`）。社群插件的繁中文本贡献见 `community-plugins/`（仅文本，不含 binary）。
+- **感谢采纳**：上游 **v1.5.3 起已原生内建繁体中文**（`Locale::ZhTw`、设定页「繁体中文」、`GetGlyphRangesChineseFull()` 完整字形、host `zh-TW.json` 与各插件 `zh-TW.json`），这正是我们早期贡献的 i18n／字形框架。因此本版**不再需要**旧的 9 文件 i18n patch。
+- **本版仅剩两处繁中小修正**（完整 diff 见 `patches/Cabbird-1.5.4-TW-繁中化.patch`，已另开 PR 回馈）：
+  1. `外掛 → 插件`（台湾惯用「插件」；3 处：BackgroundMute、CharacterScale 的 `zh-TW`）。
+  2. `card.1000009` 卡名补全：`zh-CN`「无瑕的星结卡」／`zh-TW`「無瑕的星結卡」——此卡名在 RouteCapture、Capture 的各语言（含英文 `Card 1000009`）均为占位，建议一并补上。
+- **打包阶段产物（不在源码树）**：`cabbird.ini [Platform] Language=zh-TW`、4 个上游没有的社群插件、整合打包。
+- 依 **AGPL-3.0-only** 公开完整源码（`cabbird-1.5.4-tw-src/`）。社群插件的繁中文本贡献见 `community-plugins/`（仅文本，不含 binary）。

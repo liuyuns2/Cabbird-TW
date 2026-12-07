@@ -1,0 +1,75 @@
+--- a/plugins/BackgroundMute/locales/zh-TW.json
++++ b/plugins/BackgroundMute/locales/zh-TW.json
+@@ -3,7 +3,7 @@
+   "locale": "zh-TW",
+   "messages": {
+     "window.title": "背景靜音",
+-    "plugin.description": "遊戲視窗不在前景時靜音本行程音訊，回到前景或停用外掛時恢復",
++    "plugin.description": "遊戲視窗不在前景時靜音本行程音訊，回到前景或停用插件時恢復",
+     "log.com_failed": "背景靜音：無法初始化 Windows 音訊服務",
+     "log.session_missing": "背景靜音：未找到本行程的音訊工作階段",
+     "log.mute_failed": "背景靜音：無法恢復音訊工作階段的靜音狀態"
+--- a/plugins/CharacterScale/locales/zh-TW.json
++++ b/plugins/CharacterScale/locales/zh-TW.json
+@@ -2,7 +2,7 @@
+   "schemaVersion": 1,
+   "locale": "zh-TW",
+   "messages": {
+-    "plugin.description": "透過設定角色根節點的 UnityEngine.Transform.localScale 放大或縮小目前受控角色的模型，可用滑桿、精確輸入或小鍵盤方向鍵調整且無上限，可讓相機隨模型一起後退以保持螢幕上的大小；每個被縮放的模型各自記住原始尺寸，拍照模式與大世界互不疊加；視窗快捷鍵預設不綁定，關閉或停止外掛時恢復原始尺寸",
++    "plugin.description": "透過設定角色根節點的 UnityEngine.Transform.localScale 放大或縮小目前受控角色的模型，可用滑桿、精確輸入或小鍵盤方向鍵調整且無上限，可讓相機隨模型一起後退以保持螢幕上的大小；每個被縮放的模型各自記住原始尺寸，拍照模式與大世界互不疊加；視窗快捷鍵預設不綁定，關閉或停止插件時恢復原始尺寸",
+     "window.title": "角色模型放大",
+     "settings.enabled": "放大角色模型",
+     "settings.factor": "模型倍率（滑桿）",
+@@ -19,7 +19,7 @@
+     "log.camera_enabled": "角色模型放大：相機跟隨已啟用，相機後退 {0} 公尺",
+     "log.camera_idle": "角色模型放大：LateUpdate 後鉤子已安裝，但未在遊戲執行緒上執行任何一次",
+     "log.camera_not_installed": "角色模型放大：LateUpdate 後鉤子未能安裝，相機跟隨無法執行",
+-    "status.camera_conflict": "相機跟隨已停用：另一個外掛佔用了 LateUpdate 後的鉤子",
++    "status.camera_conflict": "相機跟隨已停用：另一個插件佔用了 LateUpdate 後的鉤子",
+     "settings.numpad_hint": "小鍵盤方向鍵可調整倍率",
+     "hotkey.toggle": "視窗快捷鍵：{0}",
+     "hotkey.none": "未綁定",
+--- a/plugins/RouteCapture/locales/zh-TW.json
++++ b/plugins/RouteCapture/locales/zh-TW.json
+@@ -118,7 +118,7 @@
+     "card.1000006": "卓然的星結卡",
+     "card.1000007": "精美的星結卡",
+     "card.1000008": "出眾的星結卡",
+-    "card.1000009": "星結卡 1000009",
++    "card.1000009": "無瑕的星結卡",
+     "card.1000091": "幻彩的星結卡",
+     "warning.exclusive_route": "▲ 勿與 Kibo / RarityScan 捕捉、SS_奇波路線或殺戮光環同時開啟",
+     "route.summary": "地圖 {0} 的路線：{1} 站",
+--- a/plugins/RouteCapture/locales/zh-CN.json
++++ b/plugins/RouteCapture/locales/zh-CN.json
+@@ -118,7 +118,7 @@
+     "card.1000006": "卓然的星结卡",
+     "card.1000007": "精美的星结卡",
+     "card.1000008": "出众的星结卡",
+-    "card.1000009": "星结卡 1000009",
++    "card.1000009": "无瑕的星结卡",
+     "card.1000091": "幻彩的星结卡",
+     "warning.exclusive_route": "▲ 勿与 Kibo / RarityScan 捕捉、SS_奇波路线或杀戮光环同时开启",
+     "route.summary": "地图 {0} 的路线：{1} 站",
+--- a/plugins/Capture/locales/zh-TW.json
++++ b/plugins/Capture/locales/zh-TW.json
+@@ -118,7 +118,7 @@
+     "card.1000006": "卓然的星結卡",
+     "card.1000007": "精美的星結卡",
+     "card.1000008": "出眾的星結卡",
+-    "card.1000009": "星結卡 1000009",
++    "card.1000009": "無瑕的星結卡",
+     "card.1000091": "幻彩的星結卡",
+     "warning.exclusive_route": "▲ 勿與 Kibo / RarityScan 捕捉、SS_奇波路線或殺戮光環同時開啟",
+     "route.summary": "地圖 {0} 的路線：{1} 站",
+--- a/plugins/Capture/locales/zh-CN.json
++++ b/plugins/Capture/locales/zh-CN.json
+@@ -118,7 +118,7 @@
+     "card.1000006": "卓然的星结卡",
+     "card.1000007": "精美的星结卡",
+     "card.1000008": "出众的星结卡",
+-    "card.1000009": "星结卡 1000009",
++    "card.1000009": "无瑕的星结卡",
+     "card.1000091": "幻彩的星结卡",
+     "warning.exclusive_route": "▲ 勿与 Kibo / RarityScan 捕捉、SS_奇波路线或杀戮光环同时开启",
+     "route.summary": "地图 {0} 的路线：{1} 站",
