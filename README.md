@@ -68,9 +68,9 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 ## 🛠️ 從源碼建置
 
-- 繁中化後的 **完整 1.5.4 源碼** 在 `cabbird-1.5.4-tw-src/`，可照上游方式用 CMake preset `windows-vs2026` 建置。
+- 繁中化後的 **完整 1.5.4 源碼** 在 `cabbird-1.5.4-tw-src/`，用 CMake preset `windows-vs2026`（VS 2026 BuildTools 內建 CMake）建置、`cabbird_core_image` 目標、組態 `RelWithDebInfo`。源碼相對上游 1.5.4 **無 C++ 差異**（上游已原生吸收全部 i18n／字型改動），僅差 2 個 locale JSON 修正。
 - 純繁中化 diff：`patches/Cabbird-1.5.4-TW-繁中化.patch`（6 個 locale 檔，可 `git apply -p1` 到乾淨 1.5.4 源碼樹）。
-- 免編譯：`prebuilt/Cabbird.Core.dll`、`prebuilt/CabbirdLauncher.exe`（取自上游 v1.5.4 運行包）。
+- 免編譯：`prebuilt/Cabbird.Core.dll`（9,965,056 bytes，**本整合自上述源碼以 `RelWithDebInfo` 重新編譯**，含完整字形 glyph、無內嵌建置路徑；非上游 binary）、`prebuilt/CabbirdLauncher.exe`。放進安裝目錄 `Cabbird/` 覆蓋同名檔即可。
 - 社群插件的繁中貢獻（文本）在 `community-plugins/`。
 
 ## 📄 授權與歸屬
