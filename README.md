@@ -88,6 +88,7 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 - 完整源碼在 `cabbird-1.5.4-tw-src/`，建置方式同上。純繁中化 diff：`patches/Cabbird-1.5.4-TW-繁中化.patch`（可 `git apply -p1` 到乾淨 1.5.4 源碼樹）。免編譯 binary 在 `prebuilt/`。
 - 社群插件的繁中貢獻（文本／源碼）在 `community-plugins/`（`SS_RouteCapture`、`SS_Capture`、`SS_AutoMill`）。
+- 出貨的上游插件測試版（家園自動化 1.2.0、路線捕捉 0.4.3）上游尚無源碼，其繁中文字檔另收在 `test-builds-tw/`。
 
 ## 📄 授權與歸屬
 
@@ -108,4 +109,4 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 - **后续繁中 overlay 也已全部并回上游 `main`**（随 **#47 / #48 / #49** 合并）：台湾惯用词（外掛→插件、重新整理→刷新、臺→台）、`card.1000009`「无瑕的星结卡」（`zh-CN`／`zh-TW`，此卡名各语言原为占位）、`RouteCapture`／`TrialKibo` 残留简体清理、补 `KiboRelease` 的 `zh-TW`。
 - **本版保留两处 source patch**：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（option-2，启动器切语言时连动写入 `cabbird.ini [Platform] Language`）；`patches/Cabbird-upstream-6d58104-ExplorationTools-tw-compat.patch`（探索工具台服兼容修正：自动采集不再卡住、扫描实际奇波蛋拾取、自动关闭拾蛋弹窗）。
 - **打包阶段产物（不在源码树）**：`cabbird.ini [Platform] Language=zh-TW`、整合打包、上游已封存的 `PlayerCoords` 不随包出货。
-- 依 **AGPL-3.0-only** 公开完整源码（本家线 `cabbird-1.2.1-upstream-tw-src/`；替代线 `cabbird-1.5.4-tw-src/`）。社群插件的繁中贡献见 `community-plugins/`（仅文本／源码，不含 binary）。
+- 依 **AGPL-3.0-only** 公开完整源码（本家线 `cabbird-1.2.1-upstream-tw-src/`；替代线 `cabbird-1.5.4-tw-src/`）。社群插件的繁中贡献见 `community-plugins/`（仅文本／源码，不含 binary）。出货的上游插件测试版（家园自动化 1.2.0、路线捕捉 0.4.3）上游尚无源码，其繁中文本另收在 `test-builds-tw/`。
