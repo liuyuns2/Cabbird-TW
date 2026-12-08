@@ -7,7 +7,7 @@
 ![servers](https://img.shields.io/badge/%E4%BC%BA%E6%9C%8D-%E5%9C%8B%E9%9A%9B%2F%E6%97%A5%2F%E9%99%B8%20%E9%80%9A%E7%94%A8-brightgreen)
 [![sister repo: Kibo-TW](https://img.shields.io/badge/sister%20repo-Kibo--TW-ff69b4)](https://github.com/liuyuns2/Kibo-TW)
 
-**Cabbird 是《藍色星原：旅謠》的遊戲內插件平台**，用一個啟動器掛載多個插件，把各種輔助功能收在同一個中文選單裡。這裡是由 **liuyuns2** 維護的 **繁體中文（台灣用語）整合版**，基於上游 **v1.5.4**，內含 **37 個插件**（33 內建 ＋ 4 社群）。
+**Cabbird 是《藍色星原：旅謠》的遊戲內插件平台**，用一個啟動器掛載多個插件，把各種輔助功能收在同一個中文選單裡。這裡是由 **liuyuns2** 維護的 **繁體中文（台灣用語）整合版**。**正式版（Latest）為本家線**，基於上游 **CabbirdAP `main`**，內含 **37 個插件**；另保留以上游 **v1.5.4** 為基底的替代／舊線。
 
 > **本倉庫正式版（Latest）＝ 本家線 `v1.2.1-upstream-tw.3`**（跟進上游 CabbirdAP `main`）。`v1.5.4-tw`（CarolBcsi fork 線）保留為**替代／舊線**，功能相近、可繼續使用。
 
@@ -21,9 +21,9 @@
 
 ## 📥 下載與安裝
 
-1. 到 **[Releases](https://github.com/liuyuns2/Cabbird-TW/releases)** 下載最新的 `Cabbird-TC-1.5.4.zip`（完整運行包，已含 37 個插件）。
+1. 到 **[Releases](https://github.com/liuyuns2/Cabbird-TW/releases)** 下載最新的正式版 **`Cabbird-TC-upstream-main-v1.2.1-tw.3.zip`**（本家線完整運行包，已含 37 個插件）。
 2. 解壓到任意資料夾（建議全英文路徑）。系統需先裝好 **Visual C++ x64 執行庫**。
-3. 執行資料夾裡的 **`CabbirdLauncher.exe`**。
+3. 解壓後執行**頂層**的 **`CabbirdLauncher.exe`**（在 `Cabbird/` 的上一層，不是 `Cabbird/` 裡面）。
 4. 在啟動器裡 **選擇客戶端**（國際／日服／陸服），確認 **啟動器目錄** 與 **遊戲目錄**（要直接含 `AzurPromilia.exe`），關閉遊戲後按 **啟動**。
 5. 進遊戲後，選單預設按 **`Insert`** 開／關。本整合預設已走 `zh-TW`（`cabbird.ini [Platform] Language=zh-TW`）。
 
