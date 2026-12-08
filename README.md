@@ -13,6 +13,7 @@
 > 🌏 **三服通用**：國際服（台港澳）／日服／陸服都能用，啟動器裡選對應客戶端即可；介面語言不受伺服器影響。
 > 🧩 可和姊妹作 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時使用（雙注入）。
 > ✅ **上游 v1.5.3 起已原生內建繁體中文**（採納了我們早期貢獻的 i18n／字形框架），本整合版因此大幅精簡，見下方〈繁體中文整合做了什麼〉。
+> 🌿 **另有「本家線」**：基於 **CabbirdAP 上游 `main`**（38 插件），見下方〈本家線〉。兩條線是**不同 fork、版號不可互比**（本家線基底是 CabbirdAP 的 1.x，不是這條的 1.5.x）。**一般玩家下載上面的 `1.5.4` 即可**；本家線目前為並行／進階線。
 
 ---
 
@@ -55,6 +56,26 @@
   - `card.1000009` 卡名由佔位「星結卡 1000009」補成 **「無瑕的星結卡」**（RouteCapture、Capture；此卡名上游跨語言都缺）。
 - **4 個上游沒有的社群插件**：AzurTeleport、KiboRelease、KillAura、SkinChanger（locale 繁體；少數 dll 內嵌简体字串另做同長度 binary patch）。
 - **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`、整合 37 插件、清除執行期暫存與個人設定後出貨。
+
+## 🌿 本家線（CabbirdAP upstream main，`v1.2.1-upstream-tw`）
+
+除了上面以 **CarolBcsi／日服線 1.5.4** 為基底的主線，本倉庫另外提供一條 **本家線**：直接以 **CabbirdAP/Cabbird 的上游 `main`**（commit `0662355`，與上游 main 當前 HEAD 逐位元組相同）為基底的繁體（台服）整合。
+
+> ⚠️ **兩條線是不同 fork，版號不能互比**：本家線基底是 CabbirdAP 的 **1.x**（原始碼內 `CABBIRD_RELEASE_VERSION` 為 `1.0.0`、tag 為 `v1.2.1`），**不是**主線那條 `1.5.x`。所以本家線**刻意不叫 1.6.0**，以免被誤會成「比 1.5.4 新的升級版」。一般玩家用主線 `1.5.4` 即可；本家線給想跟上游 `main`、或想用本家 6 大合併套件的人。
+
+**和主線的關鍵差異：**
+
+- **繁體是本線「重新加回去」的**：和 1.5.x 日服線不同，**CabbirdAP 本家 `main` 原生沒有繁體**（`i18n.hpp` 只有 `ZhCn`，沒有 `ZhTw`）。本家線因此重新套上完整 TW i18n 框架（9 檔：`Locale::ZhTw`、設定頁「繁體中文」、`GetGlyphRangesChineseFull()` 完整字形、host／launcher 語言下拉、`SettingsTraditionalChinese`），Core.dll 以此重建（約 10 MB，繁體不缺字）。
+- **38 個插件**，含本家把多個小功能合併成的 **6 大套件**：`AppearanceTools`（含換膚）、`CombatTools`（含殺戮光環、奇波擂台）、`ExplorationTools`（含全圖雷達）、`HomeAutomation`（含石磨）、`LuaConsole`、`WorldTools`；傳送／貼地／地圖游標傳送在 `PlayerTeleport`。主線那幾個獨立社群插件（AzurTeleport／KillAura／SkinChanger／AutoMill／Capture）的功能，在本家線都已被上述套件涵蓋。
+- **locale 校正**：殘簡修正（RouteCapture、TrialKibo）、台灣用詞（`外掛→插件`、`重新整理→刷新`、`臺→台`）、`賬→帳`、`card.1000009`「無瑕的星結卡」、擬態繁體名「寶箱怪」。
+- **DLL 內嵌的簡體**是遊戲內部名「比對鍵」（非顯示文字），刻意不動，以免破壞台服比對；玩家看得到的介面文字都是繁體。
+
+**檔案：**
+
+- 源碼：`cabbird-1.2.1-upstream-tw-src/`（CMake preset `windows-vs2026`、目標 `cabbird_core_image`、組態 `RelWithDebInfo`）。
+- 純繁中化 diff：`patches/Cabbird-1.2.1-upstream-TW-繁中化.patch`（可 `git apply -p1` 到乾淨的 CabbirdAP `main`@`0662355`）。
+- 免編譯：`prebuilt-1.2.1-upstream/Cabbird.Core.dll`（10,064,896 bytes，自本線源碼以 `RelWithDebInfo` 重建、含完整字形）、`prebuilt-1.2.1-upstream/CabbirdLauncher.exe`。
+- 完整運行包見 Releases 的 **`v1.2.1-upstream-tw`**（非 Latest；Latest 仍是主線 `1.5.4`）。
 
 ## 🧩 搭配 Kibo 一起用（雙注入）
 

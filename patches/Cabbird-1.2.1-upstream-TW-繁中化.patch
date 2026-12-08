@@ -1,0 +1,492 @@
+# Cabbird 本家線（CabbirdAP upstream main）繁體（台灣）化 patch
+# 基底 = CabbirdAP/Cabbird main @ 0662355 （與上游 main 當前 HEAD 逐位元組相同）
+# 內容 = ZhTw i18n 框架(9檔) + locale 殘簡/家規/帳號修正 + card.1000009 + 寶箱怪擬態名 + 新增 plugin zh-TW
+# 產生: git diff HEAD（已追蹤）＋ 未追蹤新檔(--no-index)
+
+diff --git a/apps/launcher/main.cpp b/apps/launcher/main.cpp
+index 8d930aa..7d7dc0b 100644
+--- a/apps/launcher/main.cpp
++++ b/apps/launcher/main.cpp
+@@ -2772,15 +2772,17 @@ void DrawLanguageSettings(const LauncherActions& actions, const LauncherSnapshot
+     DrawSettingsSection(translator, cabbird::MessageId::LauncherSectionLanguage);
+     ImGui::TextUnformatted(Text(translator, cabbird::MessageId::SettingsLanguage));
+     constexpr std::array languages{cabbird::LanguagePreference::Auto,
+-        cabbird::LanguagePreference::ZhCn, cabbird::LanguagePreference::EnUs};
++        cabbird::LanguagePreference::ZhCn, cabbird::LanguagePreference::ZhTw,
++        cabbird::LanguagePreference::EnUs};
+     const std::array labels{Text(translator, cabbird::MessageId::SettingsAutomatic),
+         Text(translator, cabbird::MessageId::SettingsSimplifiedChinese),
++        Text(translator, cabbird::MessageId::SettingsTraditionalChinese),
+         Text(translator, cabbird::MessageId::SettingsEnglish)};
+     const auto preference = cabbird::ParseLanguagePreference(snapshot.language).preference;
+     int selected = static_cast<int>(std::ranges::find(languages, preference) - languages.begin());
+     cabbird::glass::SegmentedOptions options;
+     options.height = 46.0f; options.padding_x = 26.0f; options.scale = g_launcher_dpi_scale;
+-    if (snapshot.busy) options.disabled_mask = 0x7;
++    if (snapshot.busy) options.disabled_mask = 0xF;
+     if (cabbird::glass::SegmentedControl("launcher-language", labels, selected, options))
+         actions.set_language(languages[static_cast<std::size_t>(selected)]);
+ }
+diff --git a/include/cabbird/i18n.hpp b/include/cabbird/i18n.hpp
+index 44a4c9e..fe5a0c1 100644
+--- a/include/cabbird/i18n.hpp
++++ b/include/cabbird/i18n.hpp
+@@ -19,11 +19,13 @@ enum class LanguagePreference : std::uint8_t {
+     Auto,
+     EnUs,
+     ZhCn,
++    ZhTw,
+ };
+ 
+ enum class Locale : std::uint8_t {
+     EnUs,
+     ZhCn,
++    ZhTw,
+ };
+ 
+ struct LanguagePreferenceParseResult final {
+diff --git a/include/cabbird/i18n_messages.inc b/include/cabbird/i18n_messages.inc
+index 3ccff98..9be4e34 100644
+--- a/include/cabbird/i18n_messages.inc
++++ b/include/cabbird/i18n_messages.inc
+@@ -323,6 +323,7 @@ CABBIRD_I18N_MESSAGE(SettingsLanguage, "settings.interface.language")
+ CABBIRD_I18N_MESSAGE(SettingsLanguageHint, "settings.interface.language_hint")
+ CABBIRD_I18N_MESSAGE(SettingsEnglish, "settings.option.english")
+ CABBIRD_I18N_MESSAGE(SettingsSimplifiedChinese, "settings.option.simplified_chinese")
++CABBIRD_I18N_MESSAGE(SettingsTraditionalChinese, "settings.option.traditional_chinese")
+ CABBIRD_I18N_MESSAGE(SettingsRestartRequired, "settings.restart_required")
+ CABBIRD_I18N_MESSAGE(SettingsUiRebuild, "settings.ui_rebuild")
+ CABBIRD_I18N_MESSAGE(SettingsUpdateChannelHint, "settings.updates.channel_hint")
+diff --git a/include/cabbird/plugin_support/native_aura.hpp b/include/cabbird/plugin_support/native_aura.hpp
+index 31eac29..38cfca1 100644
+--- a/include/cabbird/plugin_support/native_aura.hpp
++++ b/include/cabbird/plugin_support/native_aura.hpp
+@@ -450,9 +450,10 @@ inline bool Aura::Mimic(Runtime& r,Object* data) {
+         }
+     }
+     const auto name=r.View().ReadString(Property(r,data,"configName","System.String")).value_or(std::string{});
+-    // Exact game-data name identifiers, not UI copy: Japanese and Chinese mimic names.
++    // Exact game-data name identifiers, not UI copy: Japanese, Simplified and Traditional mimic names.
+     return name.find("\xE3\x83\x9F\xE3\x83\x9F\xE3\x83\x83\xE3\x82\xAF")!=std::string::npos ||
+-        name.find("\xE5\xAE\x9D\xE7\xAE\xB1\xE6\x80\xAA")!=std::string::npos;
++        name.find("\xE5\xAE\x9D\xE7\xAE\xB1\xE6\x80\xAA")!=std::string::npos ||
++        name.find("\xE5\xAF\xB6\xE7\xAE\xB1\xE6\x80\xAA")!=std::string::npos;
+ }
+ inline float Aura::Hit(Runtime& r,Object* me,Object* self,Object* target,Object* damageType,Object* config,
+                       Object* source,Object* collision,Object* formula,std::uint32_t offset) {
+diff --git a/locales/host/en-US.json b/locales/host/en-US.json
+index 0297d04..7115fb0 100644
+--- a/locales/host/en-US.json
++++ b/locales/host/en-US.json
+@@ -327,6 +327,7 @@
+     "settings.interface.language_hint": "Takes effect after restarting Cabbird.",
+     "settings.option.english": "English",
+     "settings.option.simplified_chinese": "Simplified Chinese",
++    "settings.option.traditional_chinese": "Traditional Chinese",
+     "settings.restart_required": "Restart required",
+     "settings.ui_rebuild": "UI rebuild",
+     "settings.updates.channel_hint": "Filters compatible catalog and update candidates.",
+diff --git a/locales/host/zh-CN.json b/locales/host/zh-CN.json
+index 59e468c..a7eb2be 100644
+--- a/locales/host/zh-CN.json
++++ b/locales/host/zh-CN.json
+@@ -327,6 +327,7 @@
+     "settings.interface.language_hint": "重启 Cabbird 后生效",
+     "settings.option.english": "English",
+     "settings.option.simplified_chinese": "简体中文",
++    "settings.option.traditional_chinese": "繁体中文",
+     "settings.restart_required": "需要重启",
+     "settings.ui_rebuild": "重建界面",
+     "settings.updates.channel_hint": "筛选兼容的目录和更新候选项",
+diff --git a/plugins/AppearanceTools/locales/zh-TW.json b/plugins/AppearanceTools/locales/zh-TW.json
+index 2245d7a..a711f7a 100644
+--- a/plugins/AppearanceTools/locales/zh-TW.json
++++ b/plugins/AppearanceTools/locales/zh-TW.json
+@@ -24,12 +24,12 @@
+     "dorm.default": "預設",
+     "dorm.normal": "一般服裝",
+     "restore": "還原衣櫃",
+-    "refresh": "重新整理角色",
++    "refresh": "刷新角色",
+     "clear": "清空本機紀錄",
+     "record-file": "紀錄檔案",
+     "save": "匯出紀錄",
+     "load": "匯入紀錄",
+-    "error.hook-coverage": "重新載入外掛程式以還原方法掛鉤",
++    "error.hook-coverage": "重新載入插件程式以還原方法掛鉤",
+     "hotkeys.title": "快捷鍵",
+     "hotkeys.listening": "按下按鍵",
+     "hotkeys.clear": "清除",
+diff --git a/plugins/AutoPuzzle/locales/zh-TW.json b/plugins/AutoPuzzle/locales/zh-TW.json
+index fbe2b94..7ea9b2f 100644
+--- a/plugins/AutoPuzzle/locales/zh-TW.json
++++ b/plugins/AutoPuzzle/locales/zh-TW.json
+@@ -18,7 +18,7 @@
+     "units.auto": "完成附近玩法",
+     "units.claim": "領取玩法獎勵",
+     "units.delay": "完成延遲（秒）",
+-    "units.refresh": "重新整理謎題",
++    "units.refresh": "刷新謎題",
+     "units.nearby": "解開最近謎題",
+     "units.claim-nearby": "領取附近獎勵",
+     "units.activate": "啟動附近機制",
+diff --git a/plugins/CombatTools/locales/zh-TW.json b/plugins/CombatTools/locales/zh-TW.json
+index ab391a1..bbd9469 100644
+--- a/plugins/CombatTools/locales/zh-TW.json
++++ b/plugins/CombatTools/locales/zh-TW.json
+@@ -5,7 +5,7 @@
+     "tab.features": "功能",
+     "hotkeys.unavailable": "請選擇其他快捷鍵",
+     "window.title": "戰鬥工具",
+-    "plugin.description": "能量、隱身、星結冷卻、怪物行為、無限衝刺、殺戮光環與奇波擂臺",
++    "plugin.description": "能量、隱身、星結冷卻、怪物行為、無限衝刺、殺戮光環與奇波擂台",
+     "settings.energy": "無限能量",
+     "settings.stealth": "隱身",
+     "settings.capture_cd": "星結無冷卻",
+@@ -18,10 +18,10 @@
+     "settings.flash": "包含閃光奇波",
+     "settings.colorful": "包含異色與星彩奇波",
+     "settings.keep_hp": "保留一滴血",
+-    "settings.ring_kill": "奇波擂臺（對戰 NPC）：擊倒對方上場的奇波",
+-    "settings.ring_guard": "奇波擂臺（對戰 NPC）：我方上場的奇波不掉血",
+-    "settings.ring_interval": "擂臺間隔（秒）",
+-    "settings.ring_hits": "擂臺每隻最多攻擊段數",
++    "settings.ring_kill": "奇波擂台（對戰 NPC）：擊倒對方上場的奇波",
++    "settings.ring_guard": "奇波擂台（對戰 NPC）：我方上場的奇波不掉血",
++    "settings.ring_interval": "擂台間隔（秒）",
++    "settings.ring_hits": "擂台每隻最多攻擊段數",
+     "action.leave": "強制脫戰",
+     "log.operation": "戰鬥工具：{0}：{1}",
+     "log.save": "戰鬥工具設定儲存失敗",
+diff --git a/plugins/ExplorationTools/locales/zh-TW.json b/plugins/ExplorationTools/locales/zh-TW.json
+index 6471214..ec5c698 100644
+--- a/plugins/ExplorationTools/locales/zh-TW.json
++++ b/plugins/ExplorationTools/locales/zh-TW.json
+@@ -7,7 +7,7 @@
+     "tab.pickup": "範圍拾取",
+     "tab.aura": "採集光環",
+     "error.automatic": "探索失敗，請查看日誌後重試",
+-    "error.overview": "無法讀取探索進度，請重新整理後重試",
++    "error.overview": "無法讀取探索進度，請刷新後重試",
+     "error.scene": "請進入場景後再操作",
+     "hotkeys.unavailable": "請選擇其他快捷鍵",
+     "runtime.1": "小遊戲頁面接口尚未就緒",
+@@ -46,7 +46,7 @@
+     "runtime.34": "解謎破壞物",
+     "runtime.35": "修復機關",
+     "runtime.36": "修復載具",
+-    "runtime.37": "祕境領獎臺",
++    "runtime.37": "祕境領獎台",
+     "runtime.38": "正在等待小遊戲正常退出",
+     "runtime.39": "等待小遊戲退出",
+     "runtime.40": "正在重試關閉獲得窗口",
+@@ -133,8 +133,8 @@
+     "action.reset-visited": "重設已造訪目標",
+     "error.no-target": "沒有符合篩選的未造訪目標",
+     "filter.rare": "僅稀有奇波",
+-    "action.radar": "重新整理全地圖奇波雷達",
+-    "error.radar": "雷達檢索失敗，重新整理後重試",
++    "action.radar": "刷新全地圖奇波雷達",
++    "error.radar": "雷達檢索失敗，刷新後重試",
+     "filter.all": "全部",
+     "egg.shiny": "閃耀蛋",
+     "egg.special": "奇特蛋",
+@@ -170,7 +170,7 @@
+     "farm.stop": "停止自動採集",
+     "farm.skip": "跳過目前採集目標",
+     "farm.reset": "重設採集造訪和計數",
+-    "farm.area": "重新整理附近區域",
++    "farm.area": "刷新附近區域",
+     "farm.pick": "範圍拾取",
+     "farm.pick-items": "採集物與奇波蛋",
+     "farm.pick-chests": "拾取寶箱",
+diff --git a/plugins/HomeAutomation/locales/zh-TW.json b/plugins/HomeAutomation/locales/zh-TW.json
+index 9454ee7..46ae8dd 100644
+--- a/plugins/HomeAutomation/locales/zh-TW.json
++++ b/plugins/HomeAutomation/locales/zh-TW.json
+@@ -38,7 +38,7 @@
+     "mill.action.fill": "按庫存填滿",
+     "mill.action.clear_targets": "清空目標",
+     "mill.action.clear_list": "清空名單",
+-    "mill.action.refresh": "重新整理",
++    "mill.action.refresh": "刷新",
+     "mill.status.running": "執行中，已下單 {0} 份，領取 {1} 次",
+     "mill.status.mill": "石磨佇列 {0}/{1}，製作中 {2} 份，待領取 {3} 份",
+     "mill.status.error": "錯誤：{0}",
+diff --git a/plugins/HomeInventory/locales/zh-TW.json b/plugins/HomeInventory/locales/zh-TW.json
+index 500ae2b..ffe8aa4 100644
+--- a/plugins/HomeInventory/locales/zh-TW.json
++++ b/plugins/HomeInventory/locales/zh-TW.json
+@@ -76,7 +76,7 @@
+     "release.sending": "正在放生 {0} 隻奇波",
+     "release.scanning": "正在讀取奇波",
+     "release.done": "已放生 {0} 隻奇波",
+-    "release.error.account_changed": "賬號已切換，請重新讀取倉庫",
++    "release.error.account_changed": "帳號已切換，請重新讀取倉庫",
+     "release.reason.protected_name": "指定保留的物種",
+     "release.partial": "已放生 {0} 隻奇波，其餘未放生：{1}"
+   }
+diff --git a/plugins/LuaConsole/locales/zh-TW.json b/plugins/LuaConsole/locales/zh-TW.json
+index 4529395..9a78f1d 100644
+--- a/plugins/LuaConsole/locales/zh-TW.json
++++ b/plugins/LuaConsole/locales/zh-TW.json
+@@ -3,11 +3,11 @@
+   "locale": "zh-TW",
+   "messages": {
+     "window.title": "Lua 指令碼",
+-    "plugin.description": "在遊戲 Lua VM 中執行外掛儲存目錄裡的本機指令碼",
++    "plugin.description": "在遊戲 Lua VM 中執行插件儲存目錄裡的本機指令碼",
+     "script.file": "指令碼檔案",
+     "action.run": "執行",
+     "action.stop": "取消待執行指令碼",
+-    "error.read": "無法讀取外掛儲存目錄裡的指令碼",
++    "error.read": "無法讀取插件儲存目錄裡的指令碼",
+     "error.large": "指令碼超過 1 MiB",
+     "error.encoding": "請將指令碼儲存為 UTF-8",
+     "error.schedule": "無法提交指令碼讀取工作",
+diff --git a/plugins/RouteCapture/locales/zh-TW.json b/plugins/RouteCapture/locales/zh-TW.json
+index f525fe1..49ef824 100644
+--- a/plugins/RouteCapture/locales/zh-TW.json
++++ b/plugins/RouteCapture/locales/zh-TW.json
+@@ -98,7 +98,7 @@
+     "card.1000006": "卓然的星結卡",
+     "card.1000007": "精美的星結卡",
+     "card.1000008": "出眾的星結卡",
+-    "card.1000009": "星結卡 1000009",
++    "card.1000009": "無瑕的星結卡",
+     "card.1000091": "幻彩的星結卡",
+     "route.summary": "地圖 {0} 的路線：{1} 站",
+     "route.kind.wild": "野外",
+@@ -160,7 +160,7 @@
+     "route.result_kill": "規劃結果：已規劃 {0} 站，殺戮名單已更新為 {1} 個",
+     "lua.message_058": "未確認抓到（圖鑒沒加、實體還在）",
+     "lua.message_069": "記錄特殊個體：{0}（{1}）",
+-    "lua.message_070": "記錄點模式：還沒有記錄點，走到刷新點后在「記錄點」頁點“記錄當前位置”",
++    "lua.message_070": "記錄點模式：還沒有記錄點，走到刷新點後在「記錄點」頁點“記錄當前位置”",
+     "lua.message_071": "記錄點模式：請先在「目標」頁新增要捕捉或擊殺的奇波",
+     "lua.message_072": "擊殺 {0}（第 {1} 次）",
+     "lua.message_079": "擊殺 {0}",
+@@ -169,25 +169,25 @@
+     "lua.message_094": "第 {0} 個點等待 {1} 個星結結果",
+     "lua.message_097": "已提交星結，等待確認是否真的抓到",
+     "lua.message_116": "奇波數量達到閾值，直接轉殺怪",
+-    "lua.message_117": "目標血量已低于打殘閾值但仍不可捕捉，換下一個",
++    "lua.message_117": "目標血量已低於打殘閾值但仍不可捕捉，換下一個",
+     "lua.message_129": "請先在「目標」頁新增要捕捉或擊殺的奇波",
+-    "lua.message_135": "名單模式：請先在“附近奇波”里新增要抓的奇波名稱",
++    "lua.message_135": "名單模式：請先在“附近奇波”裡新增要抓的奇波名稱",
+     "lua.message_136": "前往待機點",
+-    "lua.message_137": "名單模式：沒有匹配到名單內的點位，60 秒后重試",
++    "lua.message_137": "名單模式：沒有匹配到名單內的點位，60 秒後重試",
+     "lua.message_149": "等待奇波載入",
+     "lua.message_151": "目標實體已變化，重新搜尋",
+     "lua.message_153": "BOSS 不可捕捉，開始打殘",
+     "lua.message_154": "BOSS 需打殘，已跳過",
+     "lua.message_156": "已記錄特殊個體",
+-    "automation.return_to_game": "關閉管理界面并切回游戲以繼續",
++    "automation.return_to_game": "關閉管理界面並切回遊戲以繼續",
+     "automation.schedule_failed": "無法調度自動化任務",
+-    "automation.crafting": "正在制作星結卡",
++    "automation.crafting": "正在製作星結卡",
+     "automation.releasing": "正在放生選定奇波",
+     "automation.configuration_error": "檢查外部命令及自動化設定後重新開始捕捉",
+-    "automation.crafted": "星結卡制作完成",
++    "automation.crafted": "星結卡製作完成",
+     "automation.released": "奇波放生完成",
+-    "automation.failed": "自動化失敗（錯誤 {0}），60 秒后重試",
+-    "mining.failed": "挖礦不可用，請檢查運行日志",
++    "automation.failed": "自動化失敗（錯誤 {0}），60 秒後重試",
++    "mining.failed": "挖礦不可用，請檢查執行日誌",
+     "mode.list": "名單",
+     "mode.spot_capture": "定點捕捉",
+     "mode.spot_kill": "定點擊殺",
+@@ -199,7 +199,7 @@
+     "set.idle_mine_return": "提前返回時間（秒）",
+     "set.spot_stagger": "批量投擲間隔（秒）",
+     "set.spot_attempts": "單個目標嘗試次數",
+-    "set.spot_batch": "到點后批量捕捉",
++    "set.spot_batch": "到點後批量捕捉",
+     "set.verify_capture": "核對捕捉結果",
+     "set.card_count": "{0} ×{1}",
+     "set.dex_limit": "圖鑒捕捉上限",
+@@ -207,17 +207,17 @@
+     "set.kill_dex_full": "擊殺圖鑒已滿目標",
+     "set.group_kill": "群體擊殺定點殺戮名單",
+     "set.kill_radius": "擊殺半徑（米）",
+-    "set.kill_on_full": "倉滿后切換擊殺",
+-    "set.auto_enter": "自動進入游戲",
+-    "set.auto_release": "倉滿后按篩選放生",
++    "set.kill_on_full": "倉滿後切換擊殺",
++    "set.auto_enter": "自動進入遊戲",
++    "set.auto_release": "倉滿後按篩選放生",
+     "set.release_threshold": "倉庫數量閾值",
+     "set.release_talents": "放生資質",
+     "set.release_command": "外部放生命令",
+-    "set.auto_craft": "星結卡不足時自動制作",
++    "set.auto_craft": "星結卡不足時自動製作",
+     "set.craft_threshold": "星結卡數量閾值",
+     "set.craft_command": "外部製作命令",
+     "automation.run_release": "立即放生",
+-    "automation.run_craft": "立即制作",
++    "automation.run_craft": "立即製作",
+     "automation.cancel": "取消自動化",
+     "routes.file_failed": "路線文件操作失敗（狀態 {0}）",
+     "routes.imported": "已導入路線",
+@@ -234,14 +234,14 @@
+     "catalog.lookup": "查詢捕捉次數",
+     "catalog.count": "奇波 {0}：已捕捉 {1} 次",
+     "catalog.unknown": "沒有奇波 {0} 的圖鑒次數",
+-    "action.probe_ui": "診斷游戲界面",
++    "action.probe_ui": "診斷遊戲界面",
+     "action.probe_release": "診斷放生界面",
+     "targets.export": "導出目標名單",
+     "targets.import": "導入目標名單",
+     "set.ball_list": "允許的星結卡 ID（留空使用勾選項）",
+     "set.spot_kill_hits": "定點擊殺命中次數",
+     "set.spot_kill_radius": "定點擊殺半徑（米）",
+-    "mining.next": "開采下一個礦點",
++    "mining.next": "開採下一個礦點",
+     "records.export_specials": "導出特殊個體記錄",
+     "targets.imported": "目標名單已導入",
+     "files.invalid": "導入文件格式無效",
+diff --git a/plugins/TrialKibo/locales/zh-TW.json b/plugins/TrialKibo/locales/zh-TW.json
+index de354d4..0d8be6a 100644
+--- a/plugins/TrialKibo/locales/zh-TW.json
++++ b/plugins/TrialKibo/locales/zh-TW.json
+@@ -257,12 +257,12 @@
+     "settings.soul-node": "源脈節點 (1-{0})",
+     "settings.skill-bonus": "技能+{0}",
+     "settings.star-material": "星彩材質：{0} ({1})",
+-    "error.gene-level": "因子「{0}」等级无效（0-10）",
+-    "error.gene-position": "因子「{0}」位置无效（1-12）",
+-    "error.gene-limit": "最多选择 12 个因子",
+-    "settings.gene": "{0}. {1}（{2}）等级 {3}",
+-    "settings.talent-level": "{0} 等级 {1}",
+-    "settings.talents": "家园天赋（最多 3 个）：{0}",
++    "error.gene-level": "因子「{0}」等級無效（0-10）",
++    "error.gene-position": "因子「{0}」位置無效（1-12）",
++    "error.gene-limit": "最多選擇 12 個因子",
++    "settings.gene": "{0}. {1}（{2}）等級 {3}",
++    "settings.talent-level": "{0} 等級 {1}",
++    "settings.talents": "家園天賦（最多 3 個）：{0}",
+     "hotkeys.title": "快捷鍵",
+     "hotkeys.listening": "請按鍵",
+     "hotkeys.clear": "清除",
+diff --git a/src/i18n/i18n.cpp b/src/i18n/i18n.cpp
+index 5682282..cb19e63 100644
+--- a/src/i18n/i18n.cpp
++++ b/src/i18n/i18n.cpp
+@@ -248,6 +248,7 @@ LanguagePreferenceParseResult ParseLanguagePreference(std::string_view value) no
+     if (value == "auto") return {LanguagePreference::Auto, true};
+     if (value == "en-US") return {LanguagePreference::EnUs, true};
+     if (value == "zh-CN") return {LanguagePreference::ZhCn, true};
++    if (value == "zh-TW") return {LanguagePreference::ZhTw, true};
+     return {LanguagePreference::EnUs, false};
+ }
+ 
+@@ -255,7 +256,15 @@ Locale ResolveLocale(
+     LanguagePreference preference, std::string_view windows_locale_name) noexcept {
+     if (preference == LanguagePreference::EnUs) return Locale::EnUs;
+     if (preference == LanguagePreference::ZhCn) return Locale::ZhCn;
++    if (preference == LanguagePreference::ZhTw) return Locale::ZhTw;
+ 
++    if ((windows_locale_name.size() == 5 &&
++            (StartsWithAsciiInsensitive(windows_locale_name, "zh-TW") ||
++             StartsWithAsciiInsensitive(windows_locale_name, "zh-HK") ||
++             StartsWithAsciiInsensitive(windows_locale_name, "zh-MO"))) ||
++        StartsWithAsciiInsensitive(windows_locale_name, "zh-Hant")) {
++        return Locale::ZhTw;
++    }
+     if ((windows_locale_name.size() == 5 &&
+             (StartsWithAsciiInsensitive(windows_locale_name, "zh-CN") ||
+              StartsWithAsciiInsensitive(windows_locale_name, "zh-SG"))) ||
+@@ -291,6 +300,7 @@ UserLocaleResolution ResolveUserLocale(LanguagePreference preference) noexcept {
+ std::string_view LocaleName(Locale locale) noexcept {
+     switch (locale) {
+     case Locale::ZhCn: return "zh-CN";
++    case Locale::ZhTw: return "zh-TW";
+     case Locale::EnUs: return "en-US";
+     }
+     return "en-US";
+@@ -300,6 +310,7 @@ std::string_view LanguagePreferenceName(LanguagePreference preference) noexcept
+     switch (preference) {
+     case LanguagePreference::Auto: return "auto";
+     case LanguagePreference::ZhCn: return "zh-CN";
++    case LanguagePreference::ZhTw: return "zh-TW";
+     case LanguagePreference::EnUs: return "en-US";
+     }
+     return "en-US";
+diff --git a/src/ui/cabbird_ui_theme.cpp b/src/ui/cabbird_ui_theme.cpp
+index 8919047..2b66980 100644
+--- a/src/ui/cabbird_ui_theme.cpp
++++ b/src/ui/cabbird_ui_theme.cpp
+@@ -342,7 +342,7 @@ const ImWchar* ChineseGlyphRanges(ImFontAtlas& atlas, const bool symbol_blocks)
+     auto& ranges = symbol_blocks ? g_chinese_host_ranges : g_chinese_own_ranges;
+     if (ranges.empty()) {
+         ImFontGlyphRangesBuilder builder;
+-        builder.AddRanges(atlas.GetGlyphRangesChineseSimplifiedCommon());
++        builder.AddRanges(atlas.GetGlyphRangesChineseFull());
+         builder.AddRanges(symbol_blocks ? symbols : kGeneralPunctuation);
+         ImWchar codepoint = 0x4E00;
+         for (const ImWchar offset : kCabbirdGb2312IdeographOffsets) {
+diff --git a/src/ui/platform_host.cpp b/src/ui/platform_host.cpp
+index 7bf4945..0c817f2 100644
+--- a/src/ui/platform_host.cpp
++++ b/src/ui/platform_host.cpp
+@@ -5494,6 +5494,8 @@ private:
+             return Text(cabbird::MessageId::SettingsEnglish);
+         case cabbird::LanguagePreference::ZhCn:
+             return Text(cabbird::MessageId::SettingsSimplifiedChinese);
++        case cabbird::LanguagePreference::ZhTw:
++            return Text(cabbird::MessageId::SettingsTraditionalChinese);
+         }
+         return Text(cabbird::MessageId::CommonUnknown);
+     }
+@@ -5802,12 +5804,14 @@ private:
+                 Text(cabbird::MessageId::SettingsLanguageHint), "locale language", [&] {
+                     if (cabbird::glass::BeginCombo(
+                             "##value", LanguagePreferenceLabel(values.interface_language))) {
+-                        constexpr std::array<cabbird::LanguagePreference, 3> options{
++                        constexpr std::array<cabbird::LanguagePreference, 4> options{
+                             cabbird::LanguagePreference::Auto,
+                             cabbird::LanguagePreference::EnUs,
+-                            cabbird::LanguagePreference::ZhCn};
+-                        constexpr std::array<std::string_view, 3> ids{
+-                            "language-auto", "language-en-us", "language-zh-cn"};
++                            cabbird::LanguagePreference::ZhCn,
++                            cabbird::LanguagePreference::ZhTw};
++                        constexpr std::array<std::string_view, 4> ids{
++                            "language-auto", "language-en-us", "language-zh-cn",
++                            "language-zh-tw"};
+                         for (std::size_t index = 0; index < options.size(); ++index) {
+                             const std::string option = cabbird::StableDisplayLabel(
+                                 LanguagePreferenceLabel(options[index]), ids[index]);
+diff --git a/src/ui/platform_settings.cpp b/src/ui/platform_settings.cpp
+index 4e41a50..849c06c 100644
+--- a/src/ui/platform_settings.cpp
++++ b/src/ui/platform_settings.cpp
+@@ -51,6 +51,7 @@ LanguagePreference ReadLanguagePreference(const std::filesystem::path& path) noe
+     const std::wstring_view value(buffer.data());
+     if (value == L"auto") return LanguagePreference::Auto;
+     if (value == L"zh-CN") return LanguagePreference::ZhCn;
++    if (value == L"zh-TW") return LanguagePreference::ZhTw;
+     return LanguagePreference::EnUs;
+ }
+ 
+@@ -59,6 +60,7 @@ const wchar_t* LanguagePreferenceWide(const LanguagePreference value) noexcept {
+     case LanguagePreference::Auto: return L"auto";
+     case LanguagePreference::EnUs: return L"en-US";
+     case LanguagePreference::ZhCn: return L"zh-CN";
++    case LanguagePreference::ZhTw: return L"zh-TW";
+     }
+     return nullptr;
+ }
+@@ -191,7 +193,7 @@ std::vector<PlatformSettingsValidationError> ValidatePlatformSettings(
+     }
+     if (LanguagePreferenceWide(values.interface_language) == nullptr) {
+         errors.push_back({"interface.language",
+-            "Choose auto, en-US, or zh-CN."});
++            "Choose auto, en-US, zh-CN, or zh-TW."});
+     }
+     const auto validate_color = [&](const char* id, const CabbirdUiColor& color) {
+         if (!IsValidColor(color)) {
