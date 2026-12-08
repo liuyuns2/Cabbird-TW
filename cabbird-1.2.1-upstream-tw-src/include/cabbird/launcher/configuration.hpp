@@ -54,6 +54,8 @@ struct LauncherUpdateConfiguration final {
 
 struct LauncherConfiguration final {
     AzurPromiliaClient selected_client{AzurPromiliaClient::MainlandChina};
+    bool skip_official_launcher{true};
+    bool close_after_attach{true};
     // Launcher appearance is independent of the in-game platform settings.
     std::string theme{"naiwa"};
     // Empty preserves the runtime ini language when upgrading an older launcher.

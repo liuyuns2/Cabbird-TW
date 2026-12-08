@@ -100,12 +100,6 @@ cabbird_add_plugin(UnityDump
     PACKAGE_NAME UnityDump)
 target_link_libraries(UnityDump PRIVATE nlohmann_json::nlohmann_json)
 
-cabbird_add_plugin(PlayerCoords
-    SOURCES plugins/PlayerCoords/plugin.cpp
-    MANIFEST plugins/PlayerCoords/manifest.json
-    PACKAGE_NAME PlayerCoords)
-target_link_libraries(PlayerCoords PRIVATE nlohmann_json::nlohmann_json)
-
 cabbird_add_plugin(StatusBar
     SOURCES plugins/StatusBar/plugin.cpp
     MANIFEST plugins/StatusBar/manifest.json
@@ -209,6 +203,8 @@ get_target_property(rarity_scan_compile_options RarityScan COMPILE_OPTIONS)
 list(REMOVE_ITEM rarity_scan_compile_options /EHsc)
 set_property(TARGET RarityScan PROPERTY COMPILE_OPTIONS "${rarity_scan_compile_options}")
 target_compile_options(RarityScan PRIVATE /utf-8 /EHa)
+# The shared plugin PCH uses /EHsc and cannot share this exception model.
+set_property(TARGET RarityScan PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
 cabbird_add_plugin(Collectibles
     SOURCES plugins/Collectibles/plugin.cpp

@@ -1,3 +1,4 @@
+#include "cabbird/obfuscated_literal.hpp"
 #include "cabbird/platform_notice.hpp"
 #include "cabbird/embedded_notice_payload.hpp"
 
@@ -343,7 +344,7 @@ std::optional<NoticeDocument> DownloadNoticeDocument(
     const std::wstring host(components.lpszHostName, components.dwHostNameLength);
     std::wstring path(components.lpszUrlPath, components.dwUrlPathLength);
     path.append(components.lpszExtraInfo, components.dwExtraInfoLength);
-    HttpHandle session(WinHttpOpen(L"Cabbird/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HttpHandle session(WinHttpOpen(CABBIRD_TEXT(L"Cabbird/1.0").c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session) return std::nullopt;
     WinHttpSetTimeouts(session.get(), 5000, 5000, 10000, 10000);
@@ -409,6 +410,8 @@ std::optional<NoticeDocument> LoadEmbeddedNoticeDocument(
     const std::string_view locale_name, const std::uint32_t version) {
     const std::span<const std::uint8_t> encoded = locale_name == "zh-CN"
         ? std::span<const std::uint8_t>(detail::kEmbeddedBlobB)
+        : locale_name == "zh-TW"
+        ? std::span<const std::uint8_t>(detail::kEmbeddedBlobC)
         : std::span<const std::uint8_t>(detail::kEmbeddedBlobA);
     if (encoded.empty() || encoded.size() > kNoticeDocumentMaximumBytes) {
         return std::nullopt;

@@ -450,10 +450,9 @@ inline bool Aura::Mimic(Runtime& r,Object* data) {
         }
     }
     const auto name=r.View().ReadString(Property(r,data,"configName","System.String")).value_or(std::string{});
-    // Exact game-data name identifiers, not UI copy: Japanese, Simplified and Traditional mimic names.
+    // Exact game-data name identifiers, not UI copy: Japanese and Chinese mimic names.
     return name.find("\xE3\x83\x9F\xE3\x83\x9F\xE3\x83\x83\xE3\x82\xAF")!=std::string::npos ||
-        name.find("\xE5\xAE\x9D\xE7\xAE\xB1\xE6\x80\xAA")!=std::string::npos ||
-        name.find("\xE5\xAF\xB6\xE7\xAE\xB1\xE6\x80\xAA")!=std::string::npos;
+        name.find("\xE5\xAE\x9D\xE7\xAE\xB1\xE6\x80\xAA")!=std::string::npos;
 }
 inline float Aura::Hit(Runtime& r,Object* me,Object* self,Object* target,Object* damageType,Object* config,
                       Object* source,Object* collision,Object* formula,std::uint32_t offset) {

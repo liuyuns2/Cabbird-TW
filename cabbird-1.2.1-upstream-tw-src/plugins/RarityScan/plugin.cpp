@@ -7794,7 +7794,7 @@ void LoadMapData(Context& c) {
     while (!directory.empty() && (directory.back() == '\\' || directory.back() == '/'))
         directory.pop_back();
     if (directory.empty()) return;
-    directory += "\\assets\\map-data.txt";
+    directory += "\\assets\\map-data.json";
     // The host says where the plugin is in utf-8, and the path holds the
     // Chinese name of the place the game is in. A narrow path is read as the
     // codepage of the system, and the file is not found: the path is wide.
@@ -7819,51 +7819,25 @@ void LoadMapData(Context& c) {
     }
     std::uint32_t groups = 0;
     try {
-        std::string line;
-        while (std::getline(file, line)) {
-            if (line.empty()) continue;
-            std::istringstream stream(line);
-            std::int32_t worldId{};
-            std::int32_t objectId{};
-            if (!(stream >> worldId >> objectId)) continue;
+        const auto rows = Json::parse(file);
+        if (!rows.is_array()) throw std::runtime_error("map data must be an array");
+        for (const auto& row : rows) {
+            const auto worldId = row.at("worldId").get<std::int32_t>();
+            const auto objectId = row.at("objectId").get<std::int32_t>();
             const auto key = std::make_pair(worldId, objectId);
             if (c.groupMembers_.count(key)) continue;
             std::vector<GroupMember> members;
-            std::string member;
-            while (stream >> member) {
-                // A leading '!' marks a group that appears only at night,
-                // and a leading '@' marks a boss place.
-                bool night = false;
-                bool boss = false;
-                if (!member.empty() && member.front() == '!') {
-                    night = true;
-                    member.erase(member.begin());
-                }
-                if (!member.empty() && member.front() == '@') {
-                    boss = true;
-                    member.erase(member.begin());
-                }
-                // The kind of the pet and the place it stands at.
-                const auto colon = member.find(':');
-                if (colon == std::string::npos) continue;
+            const auto& sourceMembers = row.at("members");
+            if (!sourceMembers.is_array()) throw std::runtime_error("map members must be an array");
+            for (const auto& source : sourceMembers) {
                 GroupMember entry;
-                try {
-                    entry.configId = std::stoi(member.substr(0, colon));
-                } catch (...) { continue; }
-                const auto rest = member.substr(colon + 1);
-                const auto first = rest.find(',');
-                if (first == std::string::npos) continue;
-                const auto second = rest.find(',', first + 1);
-                if (second == std::string::npos) continue;
-                try {
-                    entry.position[0] = std::stod(rest.substr(0, first));
-                    entry.position[1] = std::stod(rest.substr(first + 1, second - first - 1));
-                    entry.position[2] = std::stod(rest.substr(second + 1));
-                } catch (...) { continue; }
+                entry.configId = source.at("configId").get<std::int32_t>();
+                const auto position = source.at("position").get<std::array<double, 3>>();
+                std::copy(position.begin(), position.end(), entry.position);
                 if (!std::isfinite(entry.position[0]) || !std::isfinite(entry.position[1]) ||
                         !std::isfinite(entry.position[2])) continue;
-                entry.night = night;
-                entry.boss = boss;
+                entry.night = source.value("night", false);
+                entry.boss = source.value("boss", false);
                 entry.memberIndex = static_cast<std::int32_t>(members.size());
                 members.push_back(entry);
             }
@@ -7874,7 +7848,9 @@ void LoadMapData(Context& c) {
             ++groups;
         }
         c.mapDataLoaded_ = !file.bad() && groups > 0;
-    } catch (...) {}
+    } catch (const std::exception& error) {
+        say(std::string("RarityScan: invalid map JSON: ") + error.what());
+    }
     if (c.core && c.core->log) {
         const std::string detail = "RarityScan: the map of the plugin holds " +
             std::to_string(groups) + " groups";

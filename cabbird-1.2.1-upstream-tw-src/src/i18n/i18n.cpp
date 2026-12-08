@@ -265,6 +265,7 @@ Locale ResolveLocale(
         StartsWithAsciiInsensitive(windows_locale_name, "zh-Hant")) {
         return Locale::ZhTw;
     }
+
     if ((windows_locale_name.size() == 5 &&
             (StartsWithAsciiInsensitive(windows_locale_name, "zh-CN") ||
              StartsWithAsciiInsensitive(windows_locale_name, "zh-SG"))) ||

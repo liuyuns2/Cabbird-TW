@@ -13,7 +13,7 @@
        manifest.json
        locales\zh-CN.json
        locales\zh-TW.json
-       assets\map-data.txt
+       assets\map-data.json
        profile\compatibility.profile.json
    ```
 
@@ -57,7 +57,7 @@
 
 - 扫描读取游戏配置表、服务器同步和现场奇波；捕捉由用户点击目标行发起
 - 稀有度与游戏枚举一致：0 普通 / 1 异色 / 2 闪光 / 3 闪光异色 / 4 星彩 / 5 闪光星彩
-- 随包 `assets/map-data.txt` 提供各组成员出生点，`!` 标记夜间成员，`@` 标记首领点位
+- 随包 `assets/map-data.json` 提供各组成员出生点，`night` 标记夜间成员，`boss` 标记首领点位
 - 捕捉逻辑由 C++ 状态机执行，通过 IL2CPP 元数据解析游戏的捕捉对象、当前捕捉卡和网络协议类型，不执行 Lua 脚本；接口形状或响应保留条件不匹配时结束并记录原因
 - 捕捉卡请求、捕捉结果与结算分别跟踪；存在尚未确认的服务端事务时保留请求所有权，不直接重发。停用或热重载时通过 Game 生命周期清理，清理尚未完成则由宿主隔离该代插件
 - 需要宿主提供 IL2CPP V2 与 Game 生命周期服务

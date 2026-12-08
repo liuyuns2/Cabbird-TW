@@ -1,3 +1,4 @@
+#include "cabbird/obfuscated_literal.hpp"
 #include "cabbird/telemetry.hpp"
 #include "cabbird/sdk/version.h"
 
@@ -55,7 +56,7 @@ std::filesystem::path DefaultIdentityFile() {
         return {};
     const std::filesystem::path root(local);
     CoTaskMemFree(local);
-    return root / L"Cabbird" / L"telemetry" / L"identity-v1";
+    return root / CABBIRD_TEXT(L"Cabbird") / CABBIRD_TEXT(L"telemetry") / CABBIRD_TEXT(L"identity-v1");
 }
 
 struct TelemetryIdentity {
@@ -196,7 +197,7 @@ bool ParseEndpoint(const TelemetryOptions& options, Endpoint& endpoint) {
 bool Request(const Endpoint& endpoint, const wchar_t* path, const std::string& body,
     const std::wstring& extra_headers, DWORD expected_status, std::string* response, std::stop_token stop) {
     if (stop.stop_requested()) return false;
-    HttpHandle session{WinHttpOpen(L"Cabbird-Telemetry/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HttpHandle session{WinHttpOpen(CABBIRD_TEXT(L"Cabbird-Telemetry/1").c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.value || !WinHttpSetTimeouts(session.value, 1500, 1500, 1500, 1500)) return false;
     DWORD retries = 0;
@@ -310,7 +311,7 @@ void ReportLauncherUsage(const TelemetryOptions& options,
         constexpr std::array<std::string_view, 7> themes{
             "naiwa", "moss", "aurora", "ember", "paper", "cabbirdhub", "custom"};
         if (!options.enabled || stop.stop_requested() ||
-            (options.language != "en-US" && options.language != "zh-CN") ||
+            (options.language != "en-US" && options.language != "zh-CN" && options.language != "zh-TW") ||
             std::ranges::find(themes, usage.theme) == themes.end() || !ParseEndpoint(options, endpoint)) return;
         const auto identity = options.identity_file.empty() ? DefaultIdentityFile() : options.identity_file;
         const auto client = LoadIdentity(identity, stop);
@@ -372,7 +373,7 @@ public:
     void Run(std::stop_token stop) {
         Endpoint endpoint;
         if (!options.enabled || (!options.mode.empty() && options.mode != "inject" && options.mode != "proxy") ||
-            (options.language != "en-US" && options.language != "zh-CN") ||
+            (options.language != "en-US" && options.language != "zh-CN" && options.language != "zh-TW") ||
             !ParseEndpoint(options, endpoint)) return;
         const auto identity = options.identity_file.empty() ? DefaultIdentityFile() : options.identity_file;
         const auto client = LoadIdentity(identity, stop);

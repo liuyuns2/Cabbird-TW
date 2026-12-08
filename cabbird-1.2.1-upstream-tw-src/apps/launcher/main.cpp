@@ -1,4 +1,6 @@
 #include "cabbird/unitymem_compat.hpp"
+#include "cabbird/obfuscated_literal.hpp"
+#include "cabbird/process_identity.hpp"
 #include "cabbird/launcher/manual_map.hpp"
 #include "cabbird/launcher/configuration.hpp"
 #include "cabbird/i18n.hpp"
@@ -175,6 +177,9 @@ struct LauncherUpdateStatus final {
 struct LauncherSnapshot final {
     cabbird::launcher::AzurPromiliaClient selected_client{
         cabbird::launcher::AzurPromiliaClient::MainlandChina};
+    bool skip_official_launcher{true};
+    bool close_after_attach{true};
+    bool close_pending{};
     std::filesystem::path game_directory;
     std::filesystem::path launcher_executable;
     bool launcher_executable_approved{};
@@ -476,7 +481,7 @@ LauncherDownloadProgress g_update_download;
 
 void LauncherUpdateLog(const std::string& line) {
     std::error_code error;
-    const auto directory = ExecutableDirectory() / L"Cabbird" / L"logs";
+    const auto directory = ExecutableDirectory() / CABBIRD_TEXT(L"Cabbird") / L"logs";
     std::filesystem::create_directories(directory, error);
     std::ofstream(directory / L"launcher-update.log", std::ios::app)
         << line << "\n";
@@ -490,7 +495,7 @@ std::string LauncherHttpGetRequest(const std::wstring& host, const std::wstring&
     // Direct first: a stale or half-configured system proxy is a common cause of "works in curl,
     // fails in WinHTTP". The caller retries with the system proxy when this returns nothing.
     const std::wstring proxy = use_system_proxy ? std::wstring{} : LauncherSystemProxy();
-    HINTERNET session = WinHttpOpen(L"CabbirdLauncher/1.0",
+    HINTERNET session = WinHttpOpen(CABBIRD_TEXT(L"CabbirdLauncher/1.0").c_str(),
         proxy.empty() ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY,
         proxy.empty() ? WINHTTP_NO_PROXY_NAME : proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
     if (session == nullptr) {
@@ -635,7 +640,7 @@ bool LauncherDownloadUrl(const std::string& url, const std::filesystem::path& de
     const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
 
     const std::wstring proxy = LauncherSystemProxy();
-    HINTERNET session = WinHttpOpen(L"CabbirdLauncher/1.0",
+    HINTERNET session = WinHttpOpen(CABBIRD_TEXT(L"CabbirdLauncher/1.0").c_str(),
         proxy.empty() ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_NAMED_PROXY,
         proxy.empty() ? WINHTTP_NO_PROXY_NAME : proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
     if (session == nullptr) {
@@ -739,9 +744,11 @@ public:
         const cabbird::launcher::LauncherConfiguration& initial_configuration = {},
         std::shared_ptr<const cabbird::Translator> initial_translator = {})
         : payload_root_(std::move(payload_root)),
-          runtime_directory_(payload_root_ / L"Cabbird"),
+          runtime_directory_(payload_root_ / CABBIRD_TEXT(L"Cabbird")),
           configuration_path_(cabbird::launcher::LauncherConfigurationPath(payload_root_)),
-          state_{.theme = initial_configuration.theme, .language = initial_configuration.language,
+          state_{.skip_official_launcher = initial_configuration.skip_official_launcher,
+              .close_after_attach = initial_configuration.close_after_attach,
+              .theme = initial_configuration.theme, .language = initial_configuration.language,
               .artwork = initial_configuration.artwork, .custom_colors = initial_configuration.custom_colors,
               .frame_rate_limit = initial_configuration.frame_rate_limit,
               .translator = std::move(initial_translator)},
@@ -769,6 +776,10 @@ public:
     [[nodiscard]] LauncherSnapshot Snapshot() const {
         std::scoped_lock lock(state_mutex_);
         return state_;
+    }
+
+    void AttachWindow(HWND window) noexcept {
+        window_.store(window, std::memory_order_release);
     }
 
     void SelectGameDirectory(std::filesystem::path directory) {
@@ -886,8 +897,12 @@ public:
 
     void LaunchAndAttach() {
         Queue(cabbird::MessageId::LauncherStatusLaunchingAttach, [this] {
-            const auto launcher = ApprovedLauncherExecutable();
-            if (launcher.empty() && SelectedClient() == cabbird::launcher::AzurPromiliaClient::Japan) {
+            const auto snapshot = Snapshot();
+            const auto launcher = snapshot.skip_official_launcher
+                ? snapshot.game_directory / cabbird::launcher::GameExecutableName(snapshot.selected_client)
+                : ApprovedLauncherExecutable();
+            if (!snapshot.skip_official_launcher && launcher.empty() &&
+                snapshot.selected_client == cabbird::launcher::AzurPromiliaClient::Japan) {
                 std::scoped_lock lock(state_mutex_);
                 const std::string error = std::to_string(ERROR_FILE_NOT_FOUND);
                 state_.message = MakeLauncherMessage(
@@ -902,29 +917,46 @@ public:
             }
             cabbird::launcher::ManualMapLaunchOptions options;
             options.launcher_path = launcher;
+            if (snapshot.skip_official_launcher) {
+                options.launcher_arguments = L"-start=azurpromilia_launcher";
+            }
             options.working_directory = launcher.parent_path();
             options.target_executable_name =
-                std::wstring(cabbird::launcher::GameExecutableName(SelectedClient()));
+                std::wstring(cabbird::launcher::GameExecutableName(snapshot.selected_client));
             options.manual_map.core_path = selected.core_path;
             options.manual_map.runtime_root = selected.runtime_root;
             options.manual_map.log_directory = options.manual_map.runtime_root / L"logs";
             const auto result =
                 cabbird::launcher::LaunchAndManualMapRuntimeCore(options, worker_.get_stop_token());
-            if (result.Ok()) RefreshProcessesImpl();
-
-            std::scoped_lock lock(state_mutex_);
+            bool should_close{};
             if (result.Ok()) {
-                state_.attached_process = result.process_id;
-                const std::string process_id = std::to_string(result.process_id);
-                state_.message = MakeLauncherMessage(
-                    cabbird::MessageId::LauncherStatusLaunchAttached, {process_id});
-                state_.message_kind = MessageKind::Success;
-            } else {
-                const std::string error = std::to_string(result.mapping.win32_error);
-                state_.message = MakeLauncherMessage(
-                    cabbird::MessageId::LauncherStatusLaunchAttachFailed, {error},
-                    result.mapping.message);
-                state_.message_kind = MessageKind::Error;
+                {
+                    std::scoped_lock lock(state_mutex_);
+                    should_close = configuration_.close_after_attach;
+                }
+                if (!should_close) RefreshProcessesImpl();
+            }
+            {
+                std::scoped_lock lock(state_mutex_);
+                if (result.Ok()) {
+                    state_.attached_process = result.process_id;
+                    const std::string process_id = std::to_string(result.process_id);
+                    state_.message = MakeLauncherMessage(
+                        cabbird::MessageId::LauncherStatusLaunchAttached, {process_id});
+                    state_.message_kind = MessageKind::Success;
+                    if (should_close) state_.close_pending = true;
+                } else {
+                    const std::string error = std::to_string(result.mapping.win32_error);
+                    state_.message = MakeLauncherMessage(
+                        cabbird::MessageId::LauncherStatusLaunchAttachFailed, {error},
+                        result.mapping.message);
+                    state_.message_kind = MessageKind::Error;
+                }
+            }
+            if (should_close) {
+                if (const HWND hwnd = window_.load(std::memory_order_acquire); hwnd != nullptr) {
+                    static_cast<void>(PostMessageW(hwnd, WM_CLOSE, 0, 0));
+                }
             }
         });
     }
@@ -942,6 +974,7 @@ public:
                 state_.message = MakeLauncherMessage(
                     cabbird::MessageId::LauncherStatusOfficialLauncherRequested);
                 state_.message_kind = MessageKind::Success;
+                if (configuration_.close_after_attach) state_.close_pending = true;
             } else {
                 state_.message = MakeLauncherMessage(
                     cabbird::MessageId::LauncherStatusOpenOfficialLauncherFailed,
@@ -949,6 +982,14 @@ public:
                 state_.message_kind = MessageKind::Error;
             }
         });
+    }
+
+    void SetSkipOfficialLauncher(const bool enabled) {
+        ChangeSettings([enabled](auto& configuration) { configuration.skip_official_launcher = enabled; });
+    }
+
+    void SetCloseAfterAttach(const bool enabled) {
+        ChangeSettings([enabled](auto& configuration) { configuration.close_after_attach = enabled; });
     }
 
     void SetAutoCheckUpdates(const bool enabled) {
@@ -1079,9 +1120,8 @@ public:
             std::scoped_lock lock(state_mutex_);
             state_.toggle_key = key;
             state_.settings_error.clear();
-            state_.message = MakeLauncherMessage(
-                cabbird::MessageId::LauncherStatusSettingsSaved);
-            state_.message_kind = MessageKind::Success;
+            state_.message = {};
+            state_.message_kind = MessageKind::Neutral;
         });
     }
 
@@ -1258,7 +1298,7 @@ private:
             return;
         }
         const auto directory = std::filesystem::temp_directory_path(error) /
-            (std::wstring(L"cabbird-launcher-update-") + download_name);
+            (cabbird::HexToken(cabbird::ProcessEntropy(), 12) + download_name);
         if (error) {
             fail("temporary directory is unavailable");
             return;
@@ -1417,21 +1457,23 @@ private:
                 return;
             }
             if (reload_language) {
-                // Taiwan TC option 2: mirror the chosen launcher language into the injected
-                // Core's cabbird.ini, so "pick the language in the launcher, then launch the
-                // game" makes the in-game overlay use that same language.  Written to the same
-                // target as SaveToggleKeyImpl (RuntimeSettingsRoot), which is the cabbird.ini the
-                // injected overlay reads.  Best-effort: a failure here (e.g. the runtime is not
-                // installed into the game directory yet) must not fail the launcher settings save.
+                // Mirror the chosen launcher language into the injected Core's cabbird.ini, so
+                // picking a language in the launcher and then launching the game makes the
+                // in-game overlay use that same language. Written to the same target as
+                // SaveToggleKeyImpl (RuntimeSettingsRoot), which is the cabbird.ini the injected
+                // overlay reads. Best-effort: a failure here (for example the runtime is not yet
+                // installed into the game directory) must not fail the launcher settings save.
                 const std::wstring language_value = Utf8Wide(cabbird::LanguagePreferenceName(
                     cabbird::ParseLanguagePreference(updated.language).preference));
                 static_cast<void>(WritePrivateProfileStringW(
                     L"Platform", L"Language", language_value.c_str(),
-                    (RuntimeSettingsRoot() / L"cabbird.ini").c_str()));
+                    (RuntimeSettingsRoot() / CABBIRD_TEXT(L"cabbird.ini")).c_str()));
             }
             std::scoped_lock lock(state_mutex_);
             updated.update = configuration_.update;
             configuration_ = std::move(updated);
+            state_.skip_official_launcher = configuration_.skip_official_launcher;
+            state_.close_after_attach = configuration_.close_after_attach;
             state_.theme = configuration_.theme;
             state_.language = configuration_.language;
             state_.artwork = configuration_.artwork;
@@ -1442,14 +1484,14 @@ private:
             state_.settings_error.clear();
             if (translator != nullptr) state_.translator = std::move(translator);
             if (theme != nullptr) state_.theme_layout = std::move(theme);
-            state_.message = MakeLauncherMessage(cabbird::MessageId::LauncherStatusSettingsSaved);
-            state_.message_kind = MessageKind::Success;
+            state_.message = {};
+            state_.message_kind = MessageKind::Neutral;
     }
 
     [[nodiscard]] cabbird::RuntimeLaunchResult ResolveLaunchRuntime() const {
         auto bundled = cabbird::ResolveRuntimeLaunch({runtime_directory_});
         if (bundled.Ok()) return bundled;
-        auto installed = cabbird::ResolveRuntimeLaunch({GameDirectory() / L"Cabbird"});
+        auto installed = cabbird::ResolveRuntimeLaunch({GameDirectory() / CABBIRD_TEXT(L"Cabbird")});
         return installed.Ok() ? installed : bundled;
     }
 
@@ -1503,10 +1545,10 @@ private:
     [[nodiscard]] std::filesystem::path RuntimeSettingsRoot() const {
         const auto game_directory = GameDirectory();
         if (!game_directory.empty()) {
-            const auto installed = game_directory / L"Cabbird";
+            const auto installed = game_directory / CABBIRD_TEXT(L"Cabbird");
             std::error_code error;
             if (std::filesystem::is_regular_file(
-                    installed / L"Cabbird.Core.dll", error) && !error) {
+                    installed / CABBIRD_TEXT(L"Cabbird.Core.dll"), error) && !error) {
                 return installed;
             }
         }
@@ -1515,7 +1557,7 @@ private:
 
     void RefreshHotkeyImpl() {
         const auto root = RuntimeSettingsRoot();
-        const auto config = unitymem::AnalyzerConfig::Load(root / L"cabbird.ini");
+        const auto config = unitymem::AnalyzerConfig::Load(root / CABBIRD_TEXT(L"cabbird.ini"));
         std::scoped_lock lock(state_mutex_);
         state_.toggle_key = config.platform_toggle_key;
     }
@@ -1524,7 +1566,7 @@ private:
         const std::wstring value = std::to_wstring(key);
         return WritePrivateProfileStringW(
             L"Platform", L"ToggleKey", value.c_str(),
-            (RuntimeSettingsRoot() / L"cabbird.ini").c_str()) != FALSE;
+            (RuntimeSettingsRoot() / CABBIRD_TEXT(L"cabbird.ini")).c_str()) != FALSE;
     }
 
     bool Queue(cabbird::MessageId activity, Work work) {
@@ -1581,7 +1623,7 @@ private:
             cabbird::launcher::LauncherExecutableName(cabbird::launcher::AzurPromiliaClient::Japan));
         auto configuration = loaded.configuration;
         if (configuration.language.empty()) {
-            const auto config = unitymem::AnalyzerConfig::Load(runtime_directory_ / L"cabbird.ini");
+            const auto config = unitymem::AnalyzerConfig::Load(runtime_directory_ / CABBIRD_TEXT(L"cabbird.ini"));
             configuration.language = cabbird::LanguagePreferenceName(config.platform_language);
         }
         const auto discover = [this, &game_processes, &configuration](
@@ -1618,6 +1660,8 @@ private:
             configuration_ = std::move(configuration);
             const auto& selected = configuration_.Selected();
             state_.selected_client = configuration_.selected_client;
+            state_.skip_official_launcher = configuration_.skip_official_launcher;
+            state_.close_after_attach = configuration_.close_after_attach;
             state_.theme = configuration_.theme;
             state_.language = configuration_.language;
             state_.artwork = configuration_.artwork;
@@ -1681,7 +1725,7 @@ private:
             const auto day = cabbird::TelemetryDay(std::chrono::system_clock::now());
             if (telemetry_attempt_day_ == day) return;
             cabbird::TelemetryOptions options;
-            const auto config = unitymem::AnalyzerConfig::Load(runtime_directory_ / L"cabbird.ini");
+            const auto config = unitymem::AnalyzerConfig::Load(runtime_directory_ / CABBIRD_TEXT(L"cabbird.ini"));
             options.enabled = config.telemetry_enabled;
             options.endpoint = config.telemetry_endpoint;
             if (!options.enabled || options.endpoint.empty()) return;
@@ -1765,6 +1809,7 @@ private:
     std::jthread update_check_worker_;
     std::string telemetry_attempt_day_;
     std::jthread telemetry_worker_;
+    std::atomic<HWND> window_{nullptr};
     std::jthread worker_;
 };
 
@@ -2447,6 +2492,8 @@ struct LauncherActions final {
     std::function<void(std::filesystem::path)> select_game_directory;
     std::function<void(std::filesystem::path)> select_launcher_executable;
     std::function<void()> refresh_processes;
+    std::function<void(bool)> set_skip_official_launcher;
+    std::function<void(bool)> set_close_after_attach;
     std::function<void(bool)> set_auto_check_updates;
     std::function<void(std::string)> skip_update_version;
     std::function<void()> check_for_updates;
@@ -2469,6 +2516,8 @@ LauncherActions ActionsFor(LauncherController& controller) {
         [&controller](std::filesystem::path path) { controller.SelectGameDirectory(std::move(path)); },
         [&controller](std::filesystem::path path) { controller.SelectLauncherExecutable(std::move(path)); },
         [&controller] { controller.RefreshProcesses(); },
+        [&controller](bool enabled) { controller.SetSkipOfficialLauncher(enabled); },
+        [&controller](bool enabled) { controller.SetCloseAfterAttach(enabled); },
         [&controller](bool enabled) { controller.SetAutoCheckUpdates(enabled); },
         [&controller](std::string version) { controller.SkipUpdateVersion(std::move(version)); },
         [&controller] { controller.CheckForUpdates(); },
@@ -2502,7 +2551,7 @@ void DrawLauncherTitleBar(HWND window, Graphics& graphics) {
     }
     draw->AddText(ImGui::GetFont(), Scale(28.0f),
         {title_x, origin.y + (height - Scale(28.0f)) * 0.5f + Scale(3.0f)},
-        ImGui::GetColorU32(LauncherInk()), "CabbirdLauncher");
+        ImGui::GetColorU32(LauncherInk()), CABBIRD_TEXT("CabbirdLauncher").c_str());
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGui::InvisibleButton("##launcher-drag", {std::max(1.0f, width - button_width * 2.0f - Scale(10.0f)), height});
     static bool drag_active{};
@@ -2617,7 +2666,7 @@ void DrawReadOnlyPath(const char* id, const std::filesystem::path& path, float t
 
 void DrawLauncherPaths(HWND window, const LauncherActions& actions,
     const LauncherSnapshot& snapshot, const cabbird::Translator& translator) {
-    ImGui::TextColored(LauncherMutedInk(), "%s", Text(translator, cabbird::MessageId::LauncherSectionUnityLauncherDirectory));
+    ImGui::TextUnformatted(Text(translator, cabbird::MessageId::LauncherSectionUnityLauncherDirectory));
     DrawReadOnlyPath("##UnityLauncherDirectory", snapshot.launcher_executable.parent_path(), 54.0f, translator);
     ImGui::SameLine(0.0f, Scale(12.0f));
     if (IconButton("choose-unity-launcher", 0xe838,
@@ -2626,7 +2675,7 @@ void DrawLauncherPaths(HWND window, const LauncherActions& actions,
                 snapshot.selected_client, translator)) actions.select_launcher_executable(*selected);
     }
     ImGui::Dummy(Scale(0.0f, 2.0f));
-    ImGui::TextColored(LauncherMutedInk(), "%s", Text(translator, cabbird::MessageId::LauncherSectionGameDirectory));
+    ImGui::TextUnformatted(Text(translator, cabbird::MessageId::LauncherSectionGameDirectory));
     DrawReadOnlyPath("##GameDirectory", snapshot.game_directory, 54.0f, translator);
     ImGui::SameLine(0.0f, Scale(12.0f));
     if (IconButton("choose-game-directory", 0xe838,
@@ -2658,7 +2707,7 @@ void DrawProcessOverview(const LauncherActions& actions, const LauncherSnapshot&
     const cabbird::Translator& translator) {
     ImGui::Dummy(Scale(0.0f, 14.0f)); ImGui::Separator(); ImGui::Dummy(Scale(0.0f, 12.0f));
     const float status_anchor = ImGui::GetCursorPosY();
-    ImGui::TextColored(LauncherMutedInk(), "%s", Text(translator, cabbird::MessageId::LauncherSectionProcesses));
+    ImGui::TextUnformatted(Text(translator, cabbird::MessageId::LauncherSectionProcesses));
     const DWORD detected_process = snapshot.processes.empty() ? 0 : snapshot.processes.front().process_id;
     const std::string process_id = std::to_string(snapshot.attached_process != 0
         ? snapshot.attached_process : detected_process);
@@ -2669,12 +2718,15 @@ void DrawProcessOverview(const LauncherActions& actions, const LauncherSnapshot&
             ? cabbird::MessageId::LauncherStatusLaunchAttached : cabbird::MessageId::LauncherStatusProcessFound, {process_id});
     const auto ink = snapshot.message_kind == MessageKind::Error ? ThemeColor(unitymem::CabbirdUiTheme().danger)
         : snapshot.message_kind == MessageKind::Success ? ThemeColor(unitymem::CabbirdUiTheme().success) : LauncherMutedInk();
-    const float status_y = ImGui::GetCursorPosY();
     ImGui::PushTextWrapPos(ImGui::GetContentRegionMax().x - Scale(60.0f));
     ImGui::TextColored(ink, "%s", status.c_str());
     ImGui::PopTextWrapPos();
+    const float status_text_bottom =
+        ImGui::GetItemRectMax().y - ImGui::GetWindowPos().y + ImGui::GetScrollY();
     const float status_bottom = ImGui::GetCursorPosY();
-    ImGui::SetCursorPos({ImGui::GetContentRegionMax().x - ButtonHeight(38.0f), status_y - Scale(5.0f)});
+    const float refresh_extent = ButtonHeight(38.0f);
+    ImGui::SetCursorPos({ImGui::GetContentRegionMax().x - refresh_extent,
+        (status_anchor + status_text_bottom - refresh_extent) * 0.5f});
     if (IconButton("refresh-processes", 0xe72c, Text(translator, cabbird::MessageId::LauncherProcessRefresh), !snapshot.busy))
         actions.refresh_processes();
     ImGui::SetCursorPosY(std::max(status_bottom, ImGui::GetCursorPosY()));
@@ -2705,13 +2757,35 @@ void DrawLaunchMode(HWND window, const LauncherActions& actions, const LauncherS
         ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
     ImGui::PopStyleVar();
     DrawLauncherPaths(window, actions, snapshot, translator);
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(Text(translator, cabbird::MessageId::LauncherSettingSkipOfficialLauncher));
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - Scale(80.0f));
+    bool skip_official_launcher = snapshot.skip_official_launcher;
+    ImGui::BeginDisabled(snapshot.busy);
+    if (cabbird::glass::Switch("##skip-official-launcher", &skip_official_launcher)) {
+        actions.set_skip_official_launcher(skip_official_launcher);
+    }
+    ImGui::EndDisabled();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(Text(translator, cabbird::MessageId::LauncherSettingCloseAfterAttach));
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - Scale(80.0f));
+    bool close_after_attach = snapshot.close_after_attach;
+    ImGui::BeginDisabled(snapshot.busy);
+    if (cabbird::glass::Switch("##close-after-attach", &close_after_attach)) {
+        actions.set_close_after_attach(close_after_attach);
+    }
+    ImGui::EndDisabled();
     DrawProcessOverview(actions, snapshot, translator);
     ImGui::EndChild();
     // A Japanese client that is not installed yet has no game process to attach to:
     // the button starts the Yostar launcher and lets it download the client first.
     const bool japanese_client = snapshot.selected_client == cabbird::launcher::AzurPromiliaClient::Japan;
     const bool open_launcher_only = japanese_client && snapshot.game_directory.empty();
-    const bool can_launch = !snapshot.busy && !snapshot.launcher_executable.empty() &&
+    const bool direct_launch = snapshot.skip_official_launcher && !open_launcher_only;
+    const bool launch_path_available = direct_launch
+        ? !snapshot.game_directory.empty() : !snapshot.launcher_executable.empty();
+    const bool can_launch = !snapshot.busy && launch_path_available &&
         (open_launcher_only || (snapshot.core_available && snapshot.processes.empty()));
     const char* launch_label = Text(translator, open_launcher_only
         ? cabbird::MessageId::LauncherOpenJapaneseLauncher
@@ -2721,7 +2795,7 @@ void DrawLaunchMode(HWND window, const LauncherActions& actions, const LauncherS
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - Scale(launch_width)));
     if (CommandButton("launch-attach-core", 0xe768, launch_label, true, can_launch,
             {launch_width, kLaunchActionRowHeight})) {
-        if (japanese_client && !snapshot.launcher_executable_approved) {
+        if (!direct_launch && japanese_client && !snapshot.launcher_executable_approved) {
             if (const auto selected = ChooseLauncherExecutable(window, snapshot.launcher_executable,
                     snapshot.selected_client, translator)) actions.select_launcher_executable(*selected);
         } else if (open_launcher_only) actions.open_official_launcher();
@@ -2795,7 +2869,7 @@ void DrawLanguageSettings(const LauncherActions& actions, const LauncherSnapshot
     int selected = static_cast<int>(std::ranges::find(languages, preference) - languages.begin());
     cabbird::glass::SegmentedOptions options;
     options.height = 46.0f; options.padding_x = 26.0f; options.scale = g_launcher_dpi_scale;
-    if (snapshot.busy) options.disabled_mask = 0xF;
+    if (snapshot.busy) options.disabled_mask = 0xf;
     if (cabbird::glass::SegmentedControl("launcher-language", labels, selected, options))
         actions.set_language(languages[static_cast<std::size_t>(selected)]);
 }
@@ -3492,7 +3566,7 @@ void DrawLauncher(HWND window, Graphics& graphics, const LauncherSnapshot& snaps
     ImGui::SetNextWindowPos(ImVec2(0.0f, band_top));
     ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, io.DisplaySize.y - band_top));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
-    ImGui::Begin("CabbirdLauncherRoot", nullptr,
+    ImGui::Begin(CABBIRD_TEXT("CabbirdLauncherRoot").c_str(), nullptr,
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground);
@@ -3530,7 +3604,9 @@ int DrawLauncher(HWND window, Graphics& graphics, LauncherController& controller
     const auto snapshot = controller.Snapshot();
     DrawLauncher(window, graphics, snapshot, ActionsFor(controller), mode,
         snapshot.translator != nullptr ? *snapshot.translator : translator);
-    if (snapshot.restart_pending) PostMessageW(window, WM_CLOSE, 0, 0);
+    if (snapshot.restart_pending || snapshot.close_pending) {
+        PostMessageW(window, WM_CLOSE, 0, 0);
+    }
     if (!ImGui::IsAnyMouseDown()) controller.FlushSettings();
     return snapshot.frame_rate_limit;
 }
@@ -3597,9 +3673,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
     const HMODULE system_dwmapi = LoadSystemDwmapi();
     if (system_dwmapi == nullptr) return static_cast<int>(GetLastError());
 
-    const std::filesystem::path runtime_root = ExecutableDirectory() / L"Cabbird";
+    const std::filesystem::path runtime_root = ExecutableDirectory() / CABBIRD_TEXT(L"Cabbird");
     const unitymem::AnalyzerConfig config =
-        unitymem::AnalyzerConfig::Load(runtime_root / L"cabbird.ini");
+        unitymem::AnalyzerConfig::Load(runtime_root / CABBIRD_TEXT(L"cabbird.ini"));
     const auto launcher_configuration = cabbird::launcher::LoadLauncherConfiguration(
         cabbird::launcher::LauncherConfigurationPath(ExecutableDirectory()));
     unitymem::SetCabbirdUiPalette(unitymem::ParseCabbirdUiPalette(launcher_configuration.configuration.theme));
@@ -3613,6 +3689,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
         translator_result.translator;
 
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const std::wstring window_class_name = cabbird::HexToken(cabbird::ProcessEntropy(), 16);
     WNDCLASSEXW window_class{
         .cbSize = sizeof(window_class),
         .style = CS_CLASSDC,
@@ -3620,12 +3697,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
         .hInstance = instance,
         .hIcon = LoadIconW(instance, MAKEINTRESOURCEW(kIconResourceId)),
         .hCursor = LoadCursorW(nullptr, IDC_ARROW),
-        .lpszClassName = L"CabbirdLauncherWindow",
+        .lpszClassName = window_class_name.c_str(),
         .hIconSm = LoadIconW(instance, MAKEINTRESOURCEW(kIconResourceId)),
     };
     if (RegisterClassExW(&window_class) == 0) return 1;
-    const std::wstring window_title = Utf8Wide(
-        translator->Text(cabbird::MessageId::LauncherWindowTitle));
     g_launcher_dpi_scale = DpiScale(GetDpiForSystem());
     MONITORINFO monitor{sizeof(monitor)};
     POINT cursor{};
@@ -3640,7 +3715,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
     const int initial_x = work.left + (work_width - initial_width) / 2;
     const int initial_y = work.top + (work_height - initial_height) / 2;
     const HWND window = CreateWindowExW(
-        cabbird::launcher::kDesktopWindowExtendedStyle, window_class.lpszClassName, window_title.c_str(),
+        cabbird::launcher::kDesktopWindowExtendedStyle, window_class.lpszClassName,
+        CABBIRD_TEXT(L"CabbirdLauncher").c_str(),
         cabbird::launcher::kDesktopWindowStyle, initial_x, initial_y,
         initial_width, initial_height,
         nullptr, nullptr, instance, nullptr);
@@ -3687,6 +3763,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
     auto initial_configuration = launcher_configuration.configuration;
     initial_configuration.language = cabbird::LanguagePreferenceName(language);
     LauncherController controller(ExecutableDirectory(), initial_configuration, translator);
+    controller.AttachWindow(window);
     ShowWindow(window, SW_SHOWDEFAULT);
     UpdateWindow(window);
 
@@ -3746,6 +3823,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
         }
     }
     if (frame_timer != nullptr) CloseHandle(frame_timer);
+    controller.AttachWindow(nullptr);
 
     cabbird::glass::ShutdownRenderer();
     ImGui_ImplDX11_Shutdown();

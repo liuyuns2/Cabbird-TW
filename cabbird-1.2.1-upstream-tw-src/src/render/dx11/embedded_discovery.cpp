@@ -1,3 +1,4 @@
+#include "cabbird/obfuscated_literal.hpp"
 #include "cabbird/unitymem_compat.hpp"
 #include "embedded_host_internal.hpp"
 
@@ -32,13 +33,13 @@ LRESULT CALLBACK DummyWindowProc(HWND window, UINT message, WPARAM wparam, LPARA
 HookTargets DiscoverD3D11HookTargets() {
     HookTargets targets;
     const HINSTANCE instance = GetModuleHandleW(nullptr);
-    const wchar_t* class_name = L"CabbirdD3D11HookProbe";
+    const std::wstring class_name = CABBIRD_TEXT(L"CabbirdD3D11HookProbe");
     WNDCLASSEXW window_class{
         sizeof(WNDCLASSEXW), CS_CLASSDC, DummyWindowProc, 0, 0, instance, nullptr, nullptr,
-        nullptr, nullptr, class_name, nullptr};
+        nullptr, nullptr, class_name.c_str(), nullptr};
     const ATOM atom = RegisterClassExW(&window_class);
     HWND window = CreateWindowExW(
-        0, class_name, L"", WS_OVERLAPPEDWINDOW,
+        0, class_name.c_str(), L"", WS_OVERLAPPEDWINDOW,
         0, 0, 100, 100, nullptr, nullptr, instance, nullptr);
 
     DXGI_SWAP_CHAIN_DESC description{};
@@ -62,8 +63,11 @@ HookTargets DiscoverD3D11HookTargets() {
     if (ready) {
         ID3D11Device* device{};
         ID3D11DeviceContext* context{};
+        // Like Anomaly's probe, stay off the game's hardware adapter. Creating
+        // a second hardware device/chain can enlist the frame-generation layer
+        // merely to discover shared DXGI entry points.
         ready = SUCCEEDED(D3D11CreateDevice(
-                    nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                    nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
                     D3D11_SDK_VERSION, &device, &level, &context)) &&
             device != nullptr;
         if (ready) {
@@ -93,7 +97,7 @@ HookTargets DiscoverD3D11HookTargets() {
     Release(swap_chain);
     Release(factory);
     if (window != nullptr) DestroyWindow(window);
-    if (atom != 0) UnregisterClassW(class_name, instance);
+    if (atom != 0) UnregisterClassW(class_name.c_str(), instance);
     return targets;
 }
 

@@ -57,16 +57,16 @@
 - **4 個上游沒有的社群插件**：AzurTeleport、KiboRelease、KillAura、SkinChanger（locale 繁體；少數 dll 內嵌简体字串另做同長度 binary patch）。
 - **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`、整合 37 插件、清除執行期暫存與個人設定後出貨。
 
-## 🌿 本家線（CabbirdAP upstream main，`v1.2.1-upstream-tw.2`）
+## 🌿 本家線（CabbirdAP upstream main，`v1.2.1-upstream-tw.3`）
 
-除了上面以 **CarolBcsi／日服線 1.5.4** 為基底的主線，本倉庫另外提供一條 **本家線**：直接以 **CabbirdAP/Cabbird 的上游 `main`**（commit `0662355`，與上游 main 當前 HEAD 逐位元組相同）為基底的繁體（台服）整合。
+除了上面以 **CarolBcsi／日服線 1.5.4** 為基底的主線，本倉庫另外提供一條 **本家線**：直接以 **CabbirdAP/Cabbird 的上游 `main`**（本版釘 tip commit `6d58104`）為基底的繁體（台服）整合。
 
 > ⚠️ **兩條線是不同 fork，版號不能互比**：本家線基底是 CabbirdAP 的 **1.x**（原始碼內 `CABBIRD_RELEASE_VERSION` 為 `1.0.0`、tag 為 `v1.2.1`），**不是**主線那條 `1.5.x`。所以本家線**刻意不叫 1.6.0**，以免被誤會成「比 1.5.4 新的升級版」。一般玩家用主線 `1.5.4` 即可；本家線給想跟上游 `main`、或想用本家 6 大合併套件的人。
 
 **和主線的關鍵差異：**
 
-- **繁體是本線「重新加回去」的**：和 1.5.x 日服線不同，**CabbirdAP 本家 `main` 原生沒有繁體**（`i18n.hpp` 只有 `ZhCn`，沒有 `ZhTw`）。本家線因此重新套上完整 TW i18n 框架（9 檔：`Locale::ZhTw`、設定頁「繁體中文」、`GetGlyphRangesChineseFull()` 完整字形、host／launcher 語言下拉、`SettingsTraditionalChinese`），Core.dll 以此重建（約 10 MB，繁體不缺字）。
-- **38 個插件**，含本家把多個小功能合併成的 **6 大套件**：`AppearanceTools`（含換膚）、`CombatTools`（含殺戮光環、奇波擂台）、`ExplorationTools`（含全圖雷達）、`HomeAutomation`（含石磨）、`LuaConsole`、`WorldTools`；傳送／貼地／地圖游標傳送在 `PlayerTeleport`。主線那幾個獨立社群插件（AzurTeleport／KillAura／SkinChanger／AutoMill／Capture）的功能，在本家線都已被上述套件涵蓋。
+- **繁體曾由本線「重新加回去」，現已回歸上游**：早期 CabbirdAP 本家 `main` 原生沒有繁體（`i18n.hpp` 只有 `ZhCn`），本線自行套上完整 TW i18n 框架（9 檔）。**自 `6d58104` 起，CabbirdAP 本家 `main` 已原生內建繁體**（commit `b37d0a9`「feat(i18n): add Taiwan Traditional Chinese support」，且 `NOTICE` 明確致謝採用了我方的 Traditional Chinese contribution package）——`Locale::ZhTw`、繁體偵測、設定頁「繁體中文」、`GetGlyphRangesChineseFull()` 完整字形、`locales/host/zh-TW.json` 均已內建。本版即**建立在本家原生繁體之上**、釘 `main` tip `6d58104` 從源碼重建 Core.dll（約 10 MB，繁體不缺字）；我方原本的 9 檔框架 patch 已冗餘、本版不再附帶。
+- **出貨 37 個插件**（`PlayerCoords` 已被上游在 `6d58104` 封存、不隨包出貨），含本家把多個小功能合併成的 **6 大套件**：`AppearanceTools`（含換膚）、`CombatTools`（含殺戮光環、奇波擂台）、`ExplorationTools`（含全圖雷達）、`HomeAutomation`（含石磨）、`LuaConsole`、`WorldTools`；傳送／貼地／地圖游標傳送在 `PlayerTeleport`。主線那幾個獨立社群插件（AzurTeleport／KillAura／SkinChanger／AutoMill／Capture）的功能，在本家線都已被上述套件涵蓋。
 - **locale 校正**：殘簡修正（RouteCapture、TrialKibo）、台灣用詞（`外掛→插件`、`重新整理→刷新`、`臺→台`）、`賬→帳`、`card.1000009`「無瑕的星結卡」、擬態繁體名「寶箱怪」。
 - **補上缺圖**：本家 `RouteCapture/assets/cards/` 原本缺 `1000009.png`（1000009 在上游一直是佔位卡），選卡介面該卡圖示會空白；本線補上其卡面圖（252×252，與其餘卡圖同格式）。
 - **DLL 內嵌的簡體**是遊戲內部名「比對鍵」（非顯示文字），刻意不動，以免破壞台服比對；玩家看得到的介面文字都是繁體。
@@ -77,10 +77,10 @@
 **檔案：**
 
 - 源碼：`cabbird-1.2.1-upstream-tw-src/`（CMake preset `windows-vs2026`、目標 `cabbird_core_image`、組態 `RelWithDebInfo`）。
-- 純繁中化 diff：`patches/Cabbird-1.2.1-upstream-TW-繁中化.patch`（可 `git apply -p1` 到乾淨的 CabbirdAP `main`@`0662355`）。
-- 啟動器語言連動 diff（option 2，非繁中化）：`patches/Cabbird-1.2.1-upstream-launcher-language-writeback.patch`（套在上面繁中化之後）。
-- 免編譯：`prebuilt-1.2.1-upstream/Cabbird.Core.dll`（10,064,896 bytes，自本線源碼以 `RelWithDebInfo` 重建、含完整字形）、`prebuilt-1.2.1-upstream/CabbirdLauncher.exe`（含 option 2，自本線源碼以 `RelWithDebInfo` 重建）。
-- 完整運行包見 Releases 的 **`v1.2.1-upstream-tw.2`**（非 Latest；Latest 仍是主線 `1.5.4`）。解壓後執行**頂層**的 `CabbirdLauncher.exe`。
+- 本家原生已內建繁體，故**不再附繁中化 patch**（舊 9 檔框架已冗餘、本版移除）。
+- 本版唯一 source delta（option 2，啟動器語言連動）：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（可 `git apply -p1` 到乾淨的 CabbirdAP `main`@`6d58104`）。
+- 免編譯：`prebuilt-1.2.1-upstream/Cabbird.Core.dll`（10,264,576 bytes，自本線源碼以 `RelWithDebInfo` 重建、含完整字形）、`prebuilt-1.2.1-upstream/CabbirdLauncher.exe`（5,195,264 bytes，含 option 2，自本線源碼以 `RelWithDebInfo` 重建）。
+- 完整運行包見 Releases 的 **`v1.2.1-upstream-tw.3`**（非 Latest；Latest 仍是主線 `1.5.4`）。解壓後執行**頂層**的 `CabbirdLauncher.exe`。
 
 ## 🧩 搭配 Kibo 一起用（雙注入）
 
