@@ -57,7 +57,7 @@
 - **4 個上游沒有的社群插件**：AzurTeleport、KiboRelease、KillAura、SkinChanger（locale 繁體；少數 dll 內嵌简体字串另做同長度 binary patch）。
 - **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`、整合 37 插件、清除執行期暫存與個人設定後出貨。
 
-## 🌿 本家線（CabbirdAP upstream main，`v1.2.1-upstream-tw`）
+## 🌿 本家線（CabbirdAP upstream main，`v1.2.1-upstream-tw.2`）
 
 除了上面以 **CarolBcsi／日服線 1.5.4** 為基底的主線，本倉庫另外提供一條 **本家線**：直接以 **CabbirdAP/Cabbird 的上游 `main`**（commit `0662355`，與上游 main 當前 HEAD 逐位元組相同）為基底的繁體（台服）整合。
 
@@ -70,13 +70,17 @@
 - **locale 校正**：殘簡修正（RouteCapture、TrialKibo）、台灣用詞（`外掛→插件`、`重新整理→刷新`、`臺→台`）、`賬→帳`、`card.1000009`「無瑕的星結卡」、擬態繁體名「寶箱怪」。
 - **補上缺圖**：本家 `RouteCapture/assets/cards/` 原本缺 `1000009.png`（1000009 在上游一直是佔位卡），選卡介面該卡圖示會空白；本線補上其卡面圖（252×252，與其餘卡圖同格式）。
 - **DLL 內嵌的簡體**是遊戲內部名「比對鍵」（非顯示文字），刻意不動，以免破壞台服比對；玩家看得到的介面文字都是繁體。
+- **啟動器佈局（`.2` 修正）**：啟動器執行時以「`<exe 所在>/Cabbird/`」為執行根目錄讀 `locales/host/`，所以 `CabbirdLauncher.exe` 必須放在 `Cabbird/` 資料夾的**上一層**。先前 `v1.2.1-upstream-tw`（r4）誤把 exe 打包進 `Cabbird/` 內，啟動器找不到語言檔而整個視窗退回英文、切語言無效；`.2` 重新打包成正確佈局（頂層放 exe、`Cabbird/` 當子夾），啟動器三語（簡／繁／英）恢復正常。
+- **啟動器語言連動遊戲內（option 2）**：在啟動器語言選單選好語言後，啟動器會同步把對應語言寫進注入遊戲端的 `cabbird.ini [Platform] Language`（與寫 ToggleKey 同一路徑），於是「在啟動器選好語言、再開遊戲，遊戲內就是那個語言」。此改動只動啟動器、Core.dll 未變。
+- **發佈包 `autoCheck=false`**：頂層 `CabbirdLauncher.json` 關閉自動檢查更新，避免啟動器自動抓官方版覆蓋掉繁體；且不含任何個人機器路徑（首次執行自選遊戲目錄）。
 
 **檔案：**
 
 - 源碼：`cabbird-1.2.1-upstream-tw-src/`（CMake preset `windows-vs2026`、目標 `cabbird_core_image`、組態 `RelWithDebInfo`）。
 - 純繁中化 diff：`patches/Cabbird-1.2.1-upstream-TW-繁中化.patch`（可 `git apply -p1` 到乾淨的 CabbirdAP `main`@`0662355`）。
-- 免編譯：`prebuilt-1.2.1-upstream/Cabbird.Core.dll`（10,064,896 bytes，自本線源碼以 `RelWithDebInfo` 重建、含完整字形）、`prebuilt-1.2.1-upstream/CabbirdLauncher.exe`。
-- 完整運行包見 Releases 的 **`v1.2.1-upstream-tw`**（非 Latest；Latest 仍是主線 `1.5.4`）。
+- 啟動器語言連動 diff（option 2，非繁中化）：`patches/Cabbird-1.2.1-upstream-launcher-language-writeback.patch`（套在上面繁中化之後）。
+- 免編譯：`prebuilt-1.2.1-upstream/Cabbird.Core.dll`（10,064,896 bytes，自本線源碼以 `RelWithDebInfo` 重建、含完整字形）、`prebuilt-1.2.1-upstream/CabbirdLauncher.exe`（含 option 2，自本線源碼以 `RelWithDebInfo` 重建）。
+- 完整運行包見 Releases 的 **`v1.2.1-upstream-tw.2`**（非 Latest；Latest 仍是主線 `1.5.4`）。解壓後執行**頂層**的 `CabbirdLauncher.exe`。
 
 ## 🧩 搭配 Kibo 一起用（雙注入）
 
