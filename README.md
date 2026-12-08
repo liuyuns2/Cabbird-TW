@@ -68,6 +68,7 @@
 - **繁體是本線「重新加回去」的**：和 1.5.x 日服線不同，**CabbirdAP 本家 `main` 原生沒有繁體**（`i18n.hpp` 只有 `ZhCn`，沒有 `ZhTw`）。本家線因此重新套上完整 TW i18n 框架（9 檔：`Locale::ZhTw`、設定頁「繁體中文」、`GetGlyphRangesChineseFull()` 完整字形、host／launcher 語言下拉、`SettingsTraditionalChinese`），Core.dll 以此重建（約 10 MB，繁體不缺字）。
 - **38 個插件**，含本家把多個小功能合併成的 **6 大套件**：`AppearanceTools`（含換膚）、`CombatTools`（含殺戮光環、奇波擂台）、`ExplorationTools`（含全圖雷達）、`HomeAutomation`（含石磨）、`LuaConsole`、`WorldTools`；傳送／貼地／地圖游標傳送在 `PlayerTeleport`。主線那幾個獨立社群插件（AzurTeleport／KillAura／SkinChanger／AutoMill／Capture）的功能，在本家線都已被上述套件涵蓋。
 - **locale 校正**：殘簡修正（RouteCapture、TrialKibo）、台灣用詞（`外掛→插件`、`重新整理→刷新`、`臺→台`）、`賬→帳`、`card.1000009`「無瑕的星結卡」、擬態繁體名「寶箱怪」。
+- **補上缺圖**：本家 `RouteCapture/assets/cards/` 原本缺 `1000009.png`（1000009 在上游一直是佔位卡），選卡介面該卡圖示會空白；本線補上其卡面圖（252×252，與其餘卡圖同格式）。
 - **DLL 內嵌的簡體**是遊戲內部名「比對鍵」（非顯示文字），刻意不動，以免破壞台服比對；玩家看得到的介面文字都是繁體。
 
 **檔案：**
