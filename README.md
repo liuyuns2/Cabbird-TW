@@ -53,7 +53,7 @@
 上游 `main` 自 **`b37d0a9`** 起已**原生內建繁體中文**（`Locale::ZhTw`、遊戲內可選「繁體中文」、完整字形 `GetGlyphRangesChineseFull()`、host 與各插件 `zh-TW.json`，`NOTICE` 致謝採用我方 TC contribution package）。我方早期貢獻的 i18n／字形框架、以及後續的繁中 overlay 都已併回上游，所以本家線的整合工作已大幅下降，目前只剩：
 
 - **我方 overlay 已全部併入上游 `main`**：家規用語（外掛→插件、重新整理→刷新、臺→台）、`card.1000009` 卡名補成「無瑕的星結卡」、RouteCapture／TrialKibo 殘簡清理、補 `KiboRelease` 的 `zh-TW` locale、option-2 啟動器語言連動 —— 分別隨 **#47 / #48 / #49 合併**進 CabbirdAP 本家。
-- **本版唯一仍在本倉庫的 source patch**：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（option-2：啟動器切語言時連動寫入 `cabbird.ini [Platform] Language`；對乾淨 `6d58104` dry-run 套用乾淨）。
+- **本倉庫仍保留的 source patch（2 個）**：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（option-2：啟動器切語言時連動寫入 `cabbird.ini [Platform] Language`）；`patches/Cabbird-upstream-6d58104-ExplorationTools-tw-compat.patch`（探索工具台服相容修正：自動採集不再停住、掃描實際奇波蛋來撿、自動關撿蛋彈窗）。兩者對乾淨 `6d58104` 皆可乾淨套用。
 - **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`、整合上游 `main` 的 37 個插件並出貨；上游已封存的 `PlayerCoords`（含 `ARCHIVED.md`）本版不收，故為 37（上游 38 − 1）；清除執行期暫存與個人設定後出貨。
 
 > 本家線**不另外加入上游沒有的插件**；37 個插件全部來自上游 `main`。社群插件的源碼貢獻（供上游採納）另放在 `community-plugins/`。
@@ -64,7 +64,7 @@
 
 - 源碼樹：`cabbird-1.2.1-upstream-tw-src/`（釘上游 `main` tip `6d58104`）。
 - 免編譯 prebuilt：`prebuilt-1.2.1-upstream/`（`Cabbird.Core.dll`、`CabbirdLauncher.exe`）。
-- 唯一 source patch：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（option-2）。
+- source patch：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（option-2）、`patches/Cabbird-upstream-6d58104-ExplorationTools-tw-compat.patch`（探索工具台服相容修正）。
 - 依 **AGPL-3.0-only** 公開完整源碼。
 
 ## 🧩 搭配 Kibo 一起用（雙注入）
@@ -81,7 +81,7 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 **本家線（正式版）**
 
-- 繁中化後的完整源碼在 `cabbird-1.2.1-upstream-tw-src/`（釘上游 `main` tip `6d58104`），用 CMake preset `windows-vs2026`（VS 2026 BuildTools 內建 CMake）建置、`cabbird_core_image` 目標、組態 `RelWithDebInfo`。相對上游 `main` **唯一的 C++ 差異是 option-2 啟動器語言連動**（見 `patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`，可 `git apply -p1` 到乾淨 `6d58104`）；其餘 i18n／字型改動上游 `main` 已原生吸收。
+- 繁中化後的完整源碼在 `cabbird-1.2.1-upstream-tw-src/`（釘上游 `main` tip `6d58104`），用 CMake preset `windows-vs2026`（VS 2026 BuildTools 內建 CMake）建置、`cabbird_core_image` 目標、組態 `RelWithDebInfo`。相對上游 `main` 的 C++ 差異有兩處：**option-2 啟動器語言連動**（`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`）與**探索工具台服相容修正**（`patches/Cabbird-upstream-6d58104-ExplorationTools-tw-compat.patch`），皆可 `git apply -p1` 到乾淨 `6d58104`；其餘 i18n／字型改動上游 `main` 已原生吸收。
 - 免編譯：`prebuilt-1.2.1-upstream/Cabbird.Core.dll`、`prebuilt-1.2.1-upstream/CabbirdLauncher.exe`（**自上述源碼以 `RelWithDebInfo` 重新編譯**，含完整字形 glyph、無內嵌建置路徑；非上游 binary）。放進安裝目錄 `Cabbird/` 覆蓋同名檔即可。
 
 **替代／舊線（v1.5.4，CarolBcsi fork）**
@@ -106,6 +106,6 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 - **感谢采纳**：上游 `main` 自 `b37d0a9` 起已**原生内建繁体中文**（`Locale::ZhTw`、设定页「繁体中文」、`GetGlyphRangesChineseFull()` 完整字形、host 与各插件 `zh-TW.json`），这正是我们早期贡献的 i18n／字形框架。因此本版**不再需要**旧的 9 文件 i18n patch。
 - **后续繁中 overlay 也已全部并回上游 `main`**（随 **#47 / #48 / #49** 合并）：台湾惯用词（外掛→插件、重新整理→刷新、臺→台）、`card.1000009`「无瑕的星结卡」（`zh-CN`／`zh-TW`，此卡名各语言原为占位）、`RouteCapture`／`TrialKibo` 残留简体清理、补 `KiboRelease` 的 `zh-TW`。
-- **本版仅剩一处 source patch**：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（option-2，启动器切语言时连动写入 `cabbird.ini [Platform] Language`）。
+- **本版保留两处 source patch**：`patches/Cabbird-upstream-6d58104-launcher-language-writeback.patch`（option-2，启动器切语言时连动写入 `cabbird.ini [Platform] Language`）；`patches/Cabbird-upstream-6d58104-ExplorationTools-tw-compat.patch`（探索工具台服兼容修正：自动采集不再卡住、扫描实际奇波蛋拾取、自动关闭拾蛋弹窗）。
 - **打包阶段产物（不在源码树）**：`cabbird.ini [Platform] Language=zh-TW`、整合打包、上游已封存的 `PlayerCoords` 不随包出货。
 - 依 **AGPL-3.0-only** 公开完整源码（本家线 `cabbird-1.2.1-upstream-tw-src/`；替代线 `cabbird-1.5.4-tw-src/`）。社群插件的繁中贡献见 `community-plugins/`（仅文本／源码，不含 binary）。

@@ -1,0 +1,527 @@
+diff --git a/plugins/ExplorationTools/exploration_targets.hpp b/plugins/ExplorationTools/exploration_targets.hpp
+index 752b4d7..7fc137e 100644
+--- a/plugins/ExplorationTools/exploration_targets.hpp
++++ b/plugins/ExplorationTools/exploration_targets.hpp
+@@ -243,7 +243,7 @@ public:
+         }
+         return result;
+     }
+-    enum class Presence { Gone, Present, Waiting };
++    enum class Presence { Gone, Present, Waiting, Empty };
+     Presence Present(Access& a, const Target& target) {
+         if (target.world != a.Scene()) return Presence::Gone;
+         if (target.id < 0) {
+@@ -253,14 +253,17 @@ public:
+         if (target.spot) {
+             const auto now = GetTickCount64();
+             if (arrivalId_ != target.id || now - arrivalStarted_ > 30000) { arrivalId_ = target.id; arrivalStarted_ = now; RefreshRemote(a, true); }
+-            for (const auto& egg : Live(a, false)) if (egg.group == 4 && Distance(egg.position, target.position) <= 36) { arrivalId_ = 0; return Presence::Present; }
++            if (spotId_ != target.id || now - spotSince_ > 30000) { spotId_ = target.id; spotSince_ = now; spotSeen_ = false; }
++            for (const auto& egg : Live(a, false)) if (egg.group == 4 && Distance(egg.position, target.position) <= 36) { arrivalId_ = 0; spotSeen_ = true; return Presence::Present; }
+             ReadRemote(a);
+             if (remoteFresh_ >= arrivalStarted_) {
+                 arrivalId_ = 0;
+                 for (const auto& egg : remoteRows_) if (!egg.complete && Distance(egg.position, target.position) <= 36) return Presence::Present;
+                 return Presence::Gone;
+             }
+-            if (now - arrivalStarted_ >= 2000) { arrivalId_ = 0; return Presence::Present; }
++            // Without the server's egg list a candidate spot is only a place an egg may appear: give the egg
++            // five seconds to load, then report an empty spot (or a cleared one if an egg was seen and is gone).
++            if (now - spotSince_ >= 5000) return spotSeen_ ? Presence::Gone : Presence::Empty;
+             return Presence::Waiting;
+         }
+         return !Complete(a, target.id) && Active(a, target.id) ? Presence::Present : Presence::Gone;
+@@ -351,7 +354,7 @@ private:
+     bool ready_{}, eggCatalogueReady_{}, buildingReady_{}, lastScanReady_{};
+     std::vector<Target> rows_, building_, travelRows_, remoteRows_;
+     ULONGLONG nextRemote_{}, remoteSent_{}, remoteFresh_{}, arrivalStarted_{};
+-    int arrivalId_{};
++    int arrivalId_{}, spotId_{}; ULONGLONG spotSince_{}; bool spotSeen_{};
+     bool remoteKnown_{};
+     std::uint32_t revision_{};
+     std::set<int> seen_;
+diff --git a/plugins/ExplorationTools/farm.hpp b/plugins/ExplorationTools/farm.hpp
+index 814efb3..df627d2 100644
+--- a/plugins/ExplorationTools/farm.hpp
++++ b/plugins/ExplorationTools/farm.hpp
+@@ -5,6 +5,7 @@
+ #include "farm_native.hpp"
+ #include "cabbird/sdk/profile.hpp"
+ #include "cabbird/sdk/services/player_motion.h"
++#include <array>
+ #include <filesystem>
+ #include <fstream>
+ #include <iterator>
+@@ -123,12 +124,14 @@ public:
+             command=action_.exchange(Action::None);
+             if(!configured_){if(command!=Action::None||(effective_.pick&&effective_.pickIdle)||(effective_.aura&&effective_.auraIdle))Require(false,profileError_);return;}
+             const auto now=GetTickCount64();
++            if(suspendedSince_){Log("Automatic collection: resumed after "+std::to_string((now-suspendedSince_)/1000)+"s");suspendedSince_=0;resumeAt_=now+1500;}
+             if(area_.active&&now>=area_.backAt)RestoreArea(a);
+-            if(command==Action::Start){Halt(a);Require(effective_.groups!=0,"Select at least one automatic collection group");runGroups_=effective_.groups;runKeyword_=effective_.keyword;running_=true;phase_=Phase::Seek;scene_=a.Scene();failed_.store(false);}
++            if(command==Action::Start){Halt(a);Require(effective_.groups!=0,"Select at least one automatic collection group");runGroups_=effective_.groups;runKeyword_=effective_.keyword;running_=true;popupLogged_.fill(false);popupCheck_=0;phase_=Phase::Seek;emptyRevision_=0;seekSince_=0;travelFailures_=0;resumeAt_=0;moveRetryUntil_=0;hopPending_=false;scene_=a.Scene();failed_.store(false);}
+             else if(command==Action::Stop)Halt(a);
+             else if(command==Action::Skip&&running_){CancelTravel();phase_=Phase::Seek;current_.reset();}
+             else if(command==Action::Reset){visited_[a.Scene()].clear();done_=gone_=0;targets.Refresh();effects_.Reset(runtime,extended);failed_.store(false);}
+             else if(command==Action::Area)RefreshArea(a,targets);
++            if(running_)ClosePopups(a,now);
+             const auto player=ReadPlayer(player_);
+             if(running_&&a.Scene()!=scene_){Halt(a);throw std::runtime_error("The world changed during automatic collection");}
+             if(hold_.id){
+@@ -151,7 +154,38 @@ public:
+             if(command!=Action::Area&&command!=Action::Reset){try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
+         }catch(...){Failure("Automatic collection Game callback failed");try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
+     }
++    void ClosePopups(exploration::Access& a,ULONGLONG now)noexcept{
++        if(now<popupCheck_)return;popupCheck_=now+250;
++        static constexpr const char* kPopups[]{"pageGetPetEgg","pageCommonReward","pageCommonRewardsTip"};
++        try{
++            auto* ui=a.Global("L_UI");if(!ui||!a.Get(ui,"checkPageOpen")||!a.Get(ui,"close"))return;
++            for(std::size_t i{};i<std::size(kPopups);++i){
++                try{
++                    if(!a.Boolean(a.Call(ui,"checkPageOpen",{a.String(kPopups[i])})))continue;
++                    a.Call(ui,"close",{a.String(kPopups[i])});
++                    if(!popupLogged_[i]){popupLogged_[i]=true;Log(std::string("Automatic collection: closed reward popup ")+kPopups[i]+" (further closes are silent)");}
++                }catch(...){}
++            }
++        }catch(...){}
++    }
++    bool Suspend(exploration::Access& a)noexcept{
++        const auto now=GetTickCount64();
++        try{
++            if(!suspendedSince_){
++                suspendedSince_=now;Log("Automatic collection: paused, the scene is not prepared (at "+Describe()+")");
++                CancelTravel();
++                try{effects_.Stop(a.r.View(),a.r.Api());}catch(...){}
++                // Re-seek from where we are once the scene is back; a target we never reached may be chosen again.
++                if(current_&&(phase_==Phase::Ground||phase_==Phase::Travel))visited_[scene_].erase(current_->id);
++                phase_=Phase::Seek;current_.reset();seekSince_=0;seekLogged_=false;
++            }
++            if(now-suspendedSince_<=120000)return true;
++            Log("Automatic collection: stopped, the scene stayed unavailable for 2 minutes");
++        }catch(...){}
++        suspendedSince_=0;return Cleanup(a);
++    }
+     void Halt(exploration::Access& a){
++        suspendedSince_=0;
+         action_.store(Action::None);running_=false;phase_=Phase::Idle;current_.reset();waitSince_=0;
+         std::exception_ptr first;
+         try{CancelTravel();}catch(...){first=std::current_exception();}
+@@ -236,55 +270,98 @@ private:
+     static std::string Fold(std::string value){for(auto& ch:value)if(ch>='A'&&ch<='Z')ch=static_cast<char>(ch-'A'+'a');return value;}
+     void Traverse(exploration::Access& a,exploration::Targets& targets,const CabbirdUnityPlayerSnapshotV1& player,ULONGLONG now){
+         if(phase_==Phase::Seek){
+-            if(!targets.Ready()||targets.Scene()!=scene_)return;
++            // Give an interrupted teleport time to settle before sending a new one.
++            if(now<resumeAt_)return;
++            if(!seekSince_)seekSince_=now;
++            if(!targets.Ready()||targets.Scene()!=scene_){
++                if(now-seekSince_>=5000&&!seekLogged_){seekLogged_=true;Log("Automatic collection: waiting for the target scan (ready="+std::to_string(targets.Ready())+", scan scene="+std::to_string(targets.Scene())+", run scene="+std::to_string(scene_)+")");}
++                return;
++            }
+             const Vec3 origin{static_cast<float>(player.position[0]),static_cast<float>(player.position[1]),static_cast<float>(player.position[2])};
+             const auto candidates=targets.FarmRows(a);const auto keyword=Fold(runKeyword_);
+             const auto active=effects_.ActiveIds(scene_);
+             const exploration::Target* selected{};double nearest=std::numeric_limits<double>::infinity();int remaining{};
++            int skipGroup{},skipVisited{},skipComplete{},skipWorker{},skipInactive{},skipSpot{},skipKeyword{};
+             for(const auto& target:candidates){
+-                if(target.group<1||target.group>4||!(runGroups_&(1<<target.group))||visited_[scene_].contains(target.id)||target.complete||std::find(active.begin(),active.end(),target.id)!=active.end())continue;
++                if(target.group<1||target.group>4||!(runGroups_&(1<<target.group))){++skipGroup;continue;}
++                if(visited_[scene_].contains(target.id)){++skipVisited;continue;}
++                if(target.complete){++skipComplete;continue;}
++                if(std::find(active.begin(),active.end(),target.id)!=active.end()){++skipWorker;continue;}
+                 const auto distance=exploration::Distance(target.position,origin);
+-                if((!target.active&&distance<=1600)||(target.spot&&distance<=1600))continue;
+-                if(!target.spot&&target.id>0&&(exploration::Complete(a,target.id)||(!exploration::Active(a,target.id)&&distance<=1600)))continue;
+-                if(!keyword.empty()&&Fold(target.name).find(keyword)==std::string::npos&&std::to_string(target.id).find(keyword)==std::string::npos)continue;
++                if(target.spot&&distance<=1600){++skipSpot;continue;}
++                if(!target.active&&distance<=1600){++skipInactive;continue;}
++                if(!target.spot&&target.id>0&&exploration::Complete(a,target.id)){++skipComplete;continue;}
++                if(!target.spot&&target.id>0&&!exploration::Active(a,target.id)&&distance<=1600){++skipInactive;continue;}
++                if(!keyword.empty()&&Fold(target.name).find(keyword)==std::string::npos&&std::to_string(target.id).find(keyword)==std::string::npos){++skipKeyword;continue;}
+                 ++remaining;if(distance<nearest){selected=&target;nearest=distance;}
+             }
+             if(!selected){
+                 if(!emptyRevision_){emptyRevision_=targets.Revision()+1;targets.Refresh();return;}
+-                if(targets.Scanning()||targets.Revision()<emptyRevision_)return;
+-                running_=false;phase_=Phase::Idle;remaining_=0;return;
++                if(targets.Scanning()||targets.Revision()<emptyRevision_){
++                    if(now-seekSince_>=5000&&!seekLogged_){seekLogged_=true;Log("Automatic collection: no target found yet, waiting for a rescan (scanning="+std::to_string(targets.Scanning())+", revision "+std::to_string(targets.Revision())+"/"+std::to_string(emptyRevision_)+")");}
++                    return;
++                }
++                Log("Automatic collection: finished, no remaining targets (candidates "+std::to_string(candidates.size())+", group off "+std::to_string(skipGroup)+
++                    ", visited "+std::to_string(skipVisited)+", complete "+std::to_string(skipComplete)+", being picked "+std::to_string(skipWorker)+
++                    ", inactive within 40m "+std::to_string(skipInactive)+", egg spot within 40m "+std::to_string(skipSpot)+", keyword "+std::to_string(skipKeyword)+")");
++                running_=false;phase_=Phase::Idle;remaining_=0;seekSince_=0;seekLogged_=false;return;
+             }
+-            emptyRevision_=0;remaining_=remaining-1;current_=*selected;groundAt_=now;phase_=Phase::Ground;
++            emptyRevision_=0;seekSince_=0;seekLogged_=false;remaining_=remaining-1;current_=*selected;groundAt_=now;phase_=Phase::Ground;hopPending_=true;moveRetryUntil_=0;
+             MoveToTarget(a,player,true);visited_[scene_].insert(selected->id);return;
+         }
+         if(!current_)return;
+-        if(phase_==Phase::Ground){MoveToTarget(a,player,false);return;}
+-        if(phase_==Phase::Settle&&now>=phaseUntil_){phase_=Phase::Stay;phaseUntil_=now+static_cast<ULONGLONG>(effective_.stay*1000);nextCheck_=now;return;}
++        if(phase_==Phase::Ground){MoveToTarget(a,player,hopPending_);return;}
++        if(phase_==Phase::Settle&&now>=phaseUntil_){phase_=Phase::Stay;phaseUntil_=now+static_cast<ULONGLONG>(effective_.stay*1000);stayStart_=now;stayCap_=phaseUntil_+8000;nextCheck_=now;return;}
+         if(phase_==Phase::Stay){
+-            if(now>=phaseUntil_){phase_=Phase::Seek;current_.reset();return;}
++            if(now>=phaseUntil_){
++                // Keep waiting (up to 8 extra seconds) while the target's world unit is still streaming in.
++                if(current_->id>0&&effects_.Loading(current_->id)&&now<stayCap_){phaseUntil_=now+500;return;}
++                Trace("timed out",now);phase_=Phase::Seek;current_.reset();return;
++            }
+             if(now<nextCheck_)return;
+             const auto presence=targets.Present(a,*current_);
+             nextCheck_=now+(presence==exploration::Targets::Presence::Waiting?300:1000);
+-            if(presence==exploration::Targets::Presence::Gone){++gone_;phase_=Phase::Seek;current_.reset();}
++            if(presence==exploration::Targets::Presence::Gone){++gone_;Trace("cleared",now);phase_=Phase::Seek;current_.reset();return;}
++            if(presence==exploration::Targets::Presence::Empty){Trace("no egg at",now);phase_=Phase::Seek;current_.reset();return;}
++            // Leave early when the pickup worker already knows it cannot collect this target.
++            if(current_->id>0&&effects_.Hopeless(current_->id)){Trace("skipped",now);phase_=Phase::Seek;current_.reset();}
+         }
+     }
+     void MoveToTarget(exploration::Access& a,const CabbirdUnityPlayerSnapshotV1& player,bool first){
+         Vec3 ground{};bool landing=Ground(a.r.View(),a.r.Api(),current_->position,ground);Vec3 point=current_->position;
+         if(landing)point.y=ground.y<point.y-.5f?point.y+.55f:ground.y+.35f;
+-        else if(GetTickCount64()-groundAt_>=3500){landing=true;point.y+=.55f;}
++        else if(GetTickCount64()-groundAt_>=3500){landing=true;point.y+=.55f;Log("Automatic collection: no ground found near "+Describe()+", landing at target height");}
+         else if(first)point.y+=1.2f;else return;
+         Json move{{"x",point.x},{"y",point.y},{"z",point.z},{"landing",landing}};
+-        RequestMove(move,player);if(landing)phase_=Phase::Travel;
++        if(!RequestMove(move,player)){
++            // The game refuses a teleport while an earlier one is still settling: retry for a few seconds,
++            // then skip this target instead of ending the whole run.
++            const auto now=GetTickCount64();
++            if(!moveRetryUntil_)moveRetryUntil_=now+8000;
++            if(now>=moveRetryUntil_)SkipTarget("teleport request refused for 8s");
++            return;
++        }
++        moveRetryUntil_=0;if(first)hopPending_=false;
++        if(landing)phase_=Phase::Travel;
++    }
++    void SkipTarget(const std::string& reason){
++        Log("Automatic collection: skipped "+Describe()+" ("+reason+")");
++        CancelTravel();phase_=Phase::Seek;current_.reset();hopPending_=false;moveRetryUntil_=0;
++        if(++travelFailures_>=5){travelFailures_=0;throw std::runtime_error("Five collection targets in a row could not be reached ("+reason+")");}
+     }
+     void CheckArrival(ULONGLONG now){
+         CabbirdUnityPlayerWriteResultV1 state{sizeof(state)};
+         if(sdk::Succeeded(teleport_->state(teleport_->user,&state))&&state.request_sequence!=baseline_){
+             const bool ours=state.entity_id==entity_&&std::equal(target_.begin(),target_.end(),state.applied_position)&&(!observed_||state.request_sequence==sequence_);
+-            Require(ours&&state.result_code<=CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK,"Automatic collection teleport was refused, reverted or superseded");
+-            sequence_=state.request_sequence;observed_=true;
+-            if(state.result_code==CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK){pending_=false;if(landing_){++done_;phase_=Phase::Settle;phaseUntil_=now+static_cast<ULONGLONG>(effective_.settle*1000);ReleaseHold();}return;}
++            // A result for an earlier (interrupted) request: ignore it and keep waiting for ours.
++            if(!ours&&!observed_)baseline_=state.request_sequence;
++            else{
++                if(!ours||state.result_code>CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK){SkipTarget("teleport was refused, reverted or superseded");return;}
++                sequence_=state.request_sequence;observed_=true;
++                if(state.result_code==CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_OK){pending_=false;if(landing_){++done_;travelFailures_=0;phase_=Phase::Settle;phaseUntil_=now+static_cast<ULONGLONG>(effective_.settle*1000);ReleaseHold();}return;}
++            }
+         }
+-        Require(now<deadline_,"Automatic collection teleport verification timed out");
++        if(now>=deadline_)SkipTarget("teleport verification timed out");
+     }
+     void RefreshArea(exploration::Access& a,exploration::Targets& targets){
+         if(area_.active)return;
+@@ -342,6 +419,21 @@ private:
+         }
+         return false;
+     }
++    std::string Describe()const{
++        if(!current_)return "-";
++        return current_->kind+" #"+std::to_string(current_->id)+(current_->name.empty()?std::string{}:" "+current_->name);
++    }
++    void Log(const std::string& message)noexcept{
++        try{if(core_&&core_->log)core_->log(core_->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,sdk::StringView(message));}catch(...){}
++    }
++    void Trace(const char* outcome,ULONGLONG now){
++        if(!current_)return;
++        const auto spent=now>stayStart_?now-stayStart_:0;
++        std::string message="Automatic collection: "+std::string(outcome)+" "+Describe()+" after "+std::to_string(spent/1000)+"."+std::to_string(spent%1000/100)+"s";
++        if(current_->id>0&&current_->source!="candidate"&&std::string_view(outcome)!="cleared")message+=" (pickup: "+effects_.Note(current_->id)+")";
++        if(current_->kind=="KiboEgg"&&std::string_view(outcome)!="cleared")message+=" [eggs within 12m: "+effects_.NearbyEggs(current_->position)+"]";
++        Log(message);
++    }
+     void Failure(std::string_view error) noexcept {
+         failed_.store(true);
+         try {
+@@ -357,7 +449,7 @@ private:
+         hold_ = {};
+     }
+     void CancelTravel() { pending_ = false; ReleaseHold(); }
+-    void RequestMove(const Json& model, const CabbirdUnityPlayerSnapshotV1& player) {
++    bool RequestMove(const Json& model, const CabbirdUnityPlayerSnapshotV1& player) {
+         CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)}; request.entity_id = player.entity_id;
+         const char* names[]{"x", "y", "z"};
+         for (int i{}; i < 3; ++i) {
+@@ -371,9 +463,10 @@ private:
+         }
+         CabbirdUnityPlayerWriteResultV1 previous{sizeof(previous)};
+         baseline_ = sdk::Succeeded(teleport_->state(teleport_->user, &previous)) ? previous.request_sequence : 0;
+-        Require(sdk::Succeeded(teleport_->teleport(teleport_->user, &request)), "Automatic collection teleport request was refused");
++        if (!sdk::Succeeded(teleport_->teleport(teleport_->user, &request))) return false;
+         std::copy(std::begin(request.position), std::end(request.position), target_.begin());
+         pending_ = true; observed_ = false; landing_ = model.at("landing").get<bool>(); deadline_ = GetTickCount64() + 5000;
++        return true;
+     }
+ 
+     sdk::Localizer* text_{};
+@@ -393,7 +486,7 @@ private:
+     CabbirdGenerationHandleV1 hold_{};std::array<double,3> target_{};
+     std::uint64_t entity_{},generation_{},done_{},gone_{};
+     std::uint32_t baseline_{},sequence_{},emptyRevision_{};
+-    ULONGLONG deadline_{},phaseUntil_{},nextCheck_{},groundAt_{},waitSince_{};
++    ULONGLONG deadline_{},phaseUntil_{},nextCheck_{},groundAt_{},waitSince_{},stayStart_{},stayCap_{},seekSince_{},suspendedSince_{},resumeAt_{},moveRetryUntil_{};bool seekLogged_{},hopPending_{};std::array<bool,3> popupLogged_{};ULONGLONG popupCheck_{};int travelFailures_{};
+     bool configured_{},running_{},pending_{},observed_{},landing_{};
+     Phase phase_{};int scene_{},runGroups_{},remaining_{};std::string runKeyword_;
+     std::optional<exploration::Target> current_;std::map<int,std::set<int>> visited_;
+diff --git a/plugins/ExplorationTools/farm_native.hpp b/plugins/ExplorationTools/farm_native.hpp
+index 636cf49..eb8f8ae 100644
+--- a/plugins/ExplorationTools/farm_native.hpp
++++ b/plugins/ExplorationTools/farm_native.hpp
+@@ -12,6 +12,7 @@
+ #include <memory>
+ #include <optional>
+ #include <set>
++#include <string>
+ #include <span>
+ #include <vector>
+ 
+@@ -36,7 +37,7 @@ class NativeWorkers final {
+     static constexpr const char* kMap="Azur.Gameplay.World.Service.Map.MapService";
+     static constexpr const char* kObjectType="Lens.Gameplay.Modules.Azur.EWorldObjectType";
+     static constexpr const char* kInteractType="Protocal.Cs.WorldObjInteractType";
+-    struct Node { std::int32_t id{};Vec3 position{};int tool{},steps{1};bool needActive{}; };
++    struct Node { std::int32_t id{};Vec3 position{};int tool{},steps{1};bool needActive{},dynamic{}; };
+     struct BreakMeta { int tool{},steps{1}; };
+     struct Pending { Node node;int tool{},config{},steps{1};double at{}; };
+     struct Request { std::int32_t id{};double sent{};Inbox reply; };
+@@ -56,6 +57,38 @@ public:
+     bool AuraNative() const noexcept { return loaded_; }
+     bool Owned() const noexcept { return errorSet_||!requests_.empty()||aura_.Owned(); }
+     WorkerStats Stats() const noexcept { return stats_; }
++    // Diagnostics for the traversal: why the pickup worker did or did not collect a target.
++    std::string Note(std::int32_t id) const {
++        if(const auto found=notes_.find(id);found!=notes_.end())return found->second;
++        const auto in=[&](const std::vector<Node>& nodes){return std::any_of(nodes.begin(),nodes.end(),[&](const Node& node){return node.id==id;});};
++        if(!cacheReady_)return "pickup cache not built yet";
++        const bool tracked=in(items_)||in(breaks_)||in(chests_)||in(oculi_)||in(live_)||in(liveEggs_);
++        if(!tracked)return "not tracked by the pickup worker";
++        if(pending_.contains(id))return "breaking in progress";
++        if(tried_.contains(id))return "interaction sent, target still present";
++        return "tracked, never attempted (out of range, inactive or option off)";
++    }
++    // The kibo eggs loaded near a point, with what the pickup worker knows about each of them.
++    std::string NearbyEggs(const Vec3& point,double radius=12) const {
++        std::string text;int count{};
++        for(std::size_t i{};i<liveEggs_.size();++i){
++            const auto& node=liveEggs_[i];
++            if(Squared(node.position,point)>radius*radius)continue;
++            if(count++)text+="; ";
++            text+="entity "+std::to_string(i<liveEggEntities_.size()?liveEggEntities_[i]:0)+" id "+std::to_string(node.id)+
++                " at "+std::to_string(static_cast<int>(std::sqrt(Squared(node.position,point))))+"m";
++            if(node.id>0)text+=": "+Note(node.id);
++        }
++        return count?text:"none loaded";
++    }
++    bool Loading(std::int32_t id) const {
++        const auto found=notes_.find(id);
++        return found!=notes_.end()&&found->second.starts_with("world unit not loaded");
++    }
++    bool Hopeless(std::int32_t id) const {
++        const auto found=notes_.find(id);
++        return found!=notes_.end()&&(found->second.starts_with("unsupported")||found->second.starts_with("missing collection tool"));
++    }
+     void SetExcluded(std::span<const std::int32_t> ids) { excluded_={ids.begin(),ids.end()}; }
+     std::vector<std::int32_t> ActiveIds(std::int32_t currentScene) const {
+         if(currentScene!=city_)return {};
+@@ -208,10 +241,13 @@ private:
+     }
+     void BindEnums(Runtime& r) {
+         if(enumsReady_)return;
+-        for(const char* name:{"Item","KiboEgg","Wumi","BreakableItem","TreasureChest","Chest","ChestWooden","ChestSilver","ChestIron","ChestGold","PuzzleChestItem","ChestEnemies","Oculus"})
+-            objectTypes_.emplace(name,r.Enum(kObjectType,name));
++        // Clients differ in which object types they define (the global client has no TreasureChest):
++        // bind the names this client has and skip the rest instead of failing the whole collection.
++        for(const char* name:{"Item","KiboEgg","Wumi","BreakableItem","PlayableBreakableItem","TreasureChest","Chest","ChestWooden","ChestSilver","ChestIron","ChestGold","PuzzleChestItem","ChestEnemies","Oculus"})
++            if(r.TryField(kObjectType,name,kObjectType,true))objectTypes_.emplace(name,r.Enum(kObjectType,name));
+         normal_=r.Enum(kInteractType,"InteractNormal");collect_=r.Enum(kInteractType,"InteractCollectTool");attacked_=r.Enum(kInteractType,"InteractAttacked");
+-        for(const char* name:{"TreasureChest","Chest","ChestWooden","ChestSilver","ChestIron","ChestGold","PuzzleChestItem","ChestEnemies"})chestTypes_.insert(objectTypes_.at(name));
++        for(const char* name:{"TreasureChest","Chest","ChestWooden","ChestSilver","ChestIron","ChestGold","PuzzleChestItem","ChestEnemies"})
++            if(const auto found=objectTypes_.find(name);found!=objectTypes_.end())chestTypes_.insert(found->second);
+         enumsReady_=true;
+     }
+     void Build(Runtime& r,Object* map,std::int32_t city,double now) {
+@@ -219,7 +255,9 @@ private:
+         std::vector<Node> items,breaks,chests,oculi;
+         std::set<std::int32_t> chestSeen;
+         const auto scan=[&](const char* name,std::vector<Node>& output,bool needActive=false,bool resource=false){
+-            auto type=objectTypes_.at(name);
++            const auto known=objectTypes_.find(name);
++            if(known==objectTypes_.end())return;
++            auto type=known->second;
+             auto* ids=r.Invoke(r.Method(kMap,"GetObjectsIdByType","System.Collections.Generic.List<System.Int32>",{"System.Int32",kObjectType}),map,{&city,&type});
+             for(const auto id:r.Ints(ids)){
+                 if(id<=0)continue;
+@@ -229,14 +267,32 @@ private:
+                 Node node{id,Position(r,Get(r,row,"Position","UnityEngine.Vector3")),0,1,needActive};
+                 if(resource){
+                     const auto meta=Metadata(r,Property<std::int32_t>(r,row,"spawnerId","System.Int32"));
+-                    if(!meta)continue;node.tool=meta->tool;node.steps=meta->steps;
++                    if(!meta){notes_[id]="unsupported resource (no breakable template or tool type out of range)";continue;}node.tool=meta->tool;node.steps=meta->steps;
+                 }
+                 if(&output==&chests&&!chestSeen.insert(id).second)continue;
+                 output.push_back(node);
+             }
+         };
+         for(const char* name:{"Item","KiboEgg","Wumi"})scan(name,items);
++        // Respawning kibo eggs stand at reborn positions and are not rows of TDWorldmap, so the scan
++        // above misses them although the traversal visits them: track them for pickup as well.
++        if(const auto egg=objectTypes_.find("KiboEgg");egg!=objectTypes_.end()){
++            auto type=egg->second;
++            const auto* reborn=r.TryMethod(kMap,"GetObjectsIdByTypeFromRebornPos","System.Collections.Generic.List<System.Int32>",{kObjectType});
++            auto* mapManager=r.Invoke(r.Method(kWorld,"get_WorldMapMgr","Azur.Gameplay.World.WorldMapMgr",{},true));
++            const auto* create=mapManager?r.TryMethod(ClassOf(r,mapManager),"GetWorldMapCreatePos","System.Boolean",{"System.Int32","UnityEngine.Vector3&"}):nullptr;
++            std::set<std::int32_t> have;for(const auto& node:items)have.insert(node.id);
++            if(reborn&&create)for(const auto id:r.Ints(r.Invoke(reborn,map,{&type}))){
++                if(id<=0||have.contains(id))continue;
++                std::int32_t wanted=id;Vec3 point{};
++                if(!r.Value<bool>(r.Invoke(create,mapManager,{&wanted,&point}))||!std::isfinite(point.x)||!std::isfinite(point.y)||!std::isfinite(point.z)||
++                   (point.x==0&&point.y==0&&point.z==0))continue;
++                Node node{id,point,0,1,false};node.dynamic=true;items.push_back(node);have.insert(id);
++            }
++        }
+         scan("BreakableItem",breaks,false,true);
++        // The traversal visits PlayableBreakableItem (a BreakableItem subclass) under Resources; collect it too.
++        scan("PlayableBreakableItem",breaks,false,true);
+         for(const char* name:{"TreasureChest","Chest","ChestWooden","ChestSilver","ChestIron","ChestGold","PuzzleChestItem","ChestEnemies"})
+             scan(name,chests,std::string_view(name)=="TreasureChest"||std::string_view(name)=="PuzzleChestItem"||std::string_view(name)=="ChestEnemies");
+         auto* manager=r.Invoke(r.Method(kWorld,"get_WorldMapMgr","Azur.Gameplay.World.WorldMapMgr",{},true));
+@@ -264,7 +320,9 @@ private:
+     }
+     void LiveChests(Runtime& r,double now) {
+         if(liveReady_&&now-liveAt_<1)return;
+-        std::vector<Node> result;
++        std::vector<Node> result,eggs;std::vector<std::int32_t> eggEntities;
++        std::optional<std::int32_t> eggType;
++        if(const auto found=objectTypes_.find("KiboEgg");found!=objectTypes_.end())eggType=found->second;
+         auto* all=r.Invoke(r.Method("Lens.Gameplay.Modules.BigWorld.EntityManager","GetAllEntities","System.Collections.Generic.List<Lens.Gameplay.Modules.BigWorld.EntityHandle>",{},true));
+         for(auto* handle:r.Items(all)){
+             if(!handle||!r.Value<bool>(r.Invoke(r.Method(ClassOf(r,handle),"IsValid","System.Boolean"),handle)))continue;
+@@ -272,12 +330,19 @@ private:
+             auto* data=Data(r,entity);
+             if(!data)continue;
+             const auto* type=r.TryMethod(ClassOf(r,data),"get_worldType",kObjectType);
+-            if(!type||!chestTypes_.contains(r.Value<std::int32_t>(r.Invoke(type,data),kObjectType)))continue;
++            if(!type)continue;
++            const auto kind=r.Value<std::int32_t>(r.Invoke(type,data),kObjectType);
++            const bool chest=chestTypes_.contains(kind),egg=eggType&&kind==*eggType;
++            if(!chest&&!egg)continue;
+             if(Property<std::int32_t>(r,data,"worldId","System.Int32")!=city_)continue;
+             const auto id=Property<std::int32_t>(r,data,"worldMapId","System.Int32");
+-            if(id>0)result.push_back({id,Position(r,r.Invoke(r.Method(ClassOf(r,data),"GetPosition","UnityEngine.Vector3"),data)),0,1,false});
++            const auto point=Position(r,r.Invoke(r.Method(ClassOf(r,data),"GetPosition","UnityEngine.Vector3"),data));
++            if(chest){if(id>0)result.push_back({id,point,0,1,false});continue;}
++            // Kibo eggs standing in the world: picked up by their world map id like the game does.
++            Node node{id,point,0,1,false};node.dynamic=true;eggs.push_back(node);
++            eggEntities.push_back(Property<std::int32_t>(r,data,"entityId","System.Int32"));
+         }
+-        live_=std::move(result);liveAt_=now;liveReady_=true;
++        live_=std::move(result);liveEggs_=std::move(eggs);liveEggEntities_=std::move(eggEntities);liveAt_=now;liveReady_=true;
+     }
+     static int Cell(float value) { return static_cast<int>(std::floor(static_cast<double>(value)/12)); }
+     bool Ready(const Node& node,double now) const {
+@@ -295,14 +360,26 @@ private:
+         requests_.push_back(std::move(request));
+         // The retained BCL inbox also makes a synchronous response safe. Once
+         // dispatch begins, an exception cannot make a late delegate call C++.
+-        r.Invoke(method,map,{&id,&zero,&no,&kind,&no,callback,&tool,&config,nullptr,&zero32,&zero32});
++        // The game can throw for one object (e.g. a NullReferenceException when its world unit
++        // is not loaded on this client). Cool that object down and keep collecting instead of
++        // letting one failure stop the whole run; the retained request expires in Poll.
++        try{r.Invoke(method,map,{&id,&zero,&no,&kind,&no,callback,&tool,&config,nullptr,&zero32,&zero32});}
++        catch(const std::exception& error){
++            // A NullReferenceException means the object's world unit has not streamed in yet
++            // (typical right after a long teleport): retry shortly instead of giving up for a minute.
++            const std::string what=error.what();
++            if(what.find("NullReferenceException")!=std::string::npos){notes_[id]="world unit not loaded yet";tried_[id]=now+1;}
++            else{notes_[id]="game rejected interaction: "+what.substr(0,160);tried_[id]=now+60;}
++            return;
++        }
++        notes_.erase(id);
+         ++stats_.pickSent;
+     }
+     void Poll(Runtime& r,double now) {
+         for(auto it=requests_.begin();it!=requests_.end();){
+             auto& request=**it;
+             const auto reply=request.reply.Poll(r);
+-            if(reply){tried_[request.id]=now+(reply->code==0?60:8);request.reply.Reset(r);it=requests_.erase(it);}
++            if(reply){notes_[request.id]=reply->code!=0?"server replied code "+std::to_string(reply->code):std::string("server accepted the interaction");tried_[request.id]=now+(reply->code==0?60:8);request.reply.Reset(r);it=requests_.erase(it);}
+             else if(now-request.sent>60){request.reply.Reset(r);it=requests_.erase(it);}
+             else ++it;
+         }
+@@ -368,9 +445,16 @@ private:
+                     if(!room())break;const auto& node=items_[index];
+                     if(!Ready(node,now)||Squared(node.position,position)>range2)continue;
+                     if(State(r,map,node.id).complete){tried_[node.id]=now+60;continue;}
+-                    if(Active(r,map,node.id)){tried_[node.id]=now+10;Interact(r,map,node.id,normal_,0,0,now);}
++                    if(node.dynamic||Active(r,map,node.id)){tried_[node.id]=now+10;Interact(r,map,node.id,normal_,0,0,now);}
+                 }
+             }
++            LiveChests(r,now);
++            for(const auto& node:liveEggs_){
++                if(!room())break;
++                if(node.id<=0||!Ready(node,now)||Squared(node.position,position)>range2)continue;
++                if(State(r,map,node.id).complete){tried_[node.id]=now+60;continue;}
++                tried_[node.id]=now+10;Interact(r,map,node.id,normal_,0,0,now);
++            }
+         }
+         if(options.pickBreakable&&room()){
+             auto* store=r.Invoke(r.Method("Lens.Gameplay.UI.CollectionToolStore","GetStore","Lens.Gameplay.UI.CollectionToolStore",{},true));
+@@ -381,7 +465,7 @@ private:
+                 if(!Ready(node,now)||Squared(node.position,position)>range2||!Active(r,map,node.id))continue;
+                 const auto state=State(r,map,node.id);if(state.complete){tried_[node.id]=now+60;continue;}
+                 const auto config=tools[static_cast<std::size_t>(node.tool)];
+-                if(node.tool&&config<=0){tried_[node.id]=now+10;continue;}
++                if(node.tool&&config<=0){notes_[node.id]="missing collection tool type "+std::to_string(node.tool);tried_[node.id]=now+10;continue;}
+                 if(node.tool&&!(state.present&&state.step>=static_cast<std::uint32_t>(node.steps)&&state.hp==0)){
+                     StateZero(r,node,node.tool,config,node.steps);tried_[node.id]=now+12;pending_[node.id]={node,node.tool,config,node.steps,now+.35};
+                 }else{tried_[node.id]=now+12;Interact(r,map,node.id,node.tool==0?attacked_:collect_,node.tool,config,now);}
+@@ -416,7 +500,7 @@ private:
+         r.Api().v1.il2cpp_gchandle_free(errorSet_);errorSet_=nullptr;
+     }
+     void ClearPickup() {
+-        tried_.clear();pending_.clear();metadata_.clear();items_.clear();breaks_.clear();chests_.clear();oculi_.clear();live_.clear();grid_.clear();
++        tried_.clear();pending_.clear();metadata_.clear();notes_.clear();items_.clear();breaks_.clear();chests_.clear();oculi_.clear();live_.clear();liveEggs_.clear();liveEggEntities_.clear();grid_.clear();
+         city_=0;cacheReady_=liveReady_=false;cacheAt_=liveAt_=lastTime_=nextPick_=nextPrune_=0;
+     }
+     void ResetPickup(Runtime& r) {
+@@ -434,9 +518,10 @@ private:
+     std::set<std::int32_t> chestTypes_,excluded_,ownedErrors_;
+     std::map<std::int32_t,std::optional<BreakMeta>> metadata_;
+     std::map<std::int32_t,double> tried_;
++    std::map<std::int32_t,std::string> notes_;
+     std::map<std::int32_t,Pending> pending_;
+     std::vector<std::unique_ptr<Request>> requests_;
+-    std::vector<Node> items_,breaks_,chests_,oculi_,live_;
++    std::vector<Node> items_,breaks_,chests_,oculi_,live_,liveEggs_;std::vector<std::int32_t> liveEggEntities_;
+     std::map<std::pair<int,int>,std::vector<std::size_t>> grid_;
+     CabbirdIl2CppGCHandleV1 errorSet_{};
+ };
+diff --git a/plugins/ExplorationTools/plugin.cpp b/plugins/ExplorationTools/plugin.cpp
+index 5ad5711..39e79b0 100644
+--- a/plugins/ExplorationTools/plugin.cpp
++++ b/plugins/ExplorationTools/plugin.cpp
+@@ -268,7 +268,10 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
+             else if (intent != nullptr || c.farm.StartRequested() || automaticWork) c.sceneUnavailable.store(true);
+             if (intent && (intent->command == Command::Start || intent->command == Command::Waypoints)) c.automaticFailed.store(true);
+             if (c.explorer.Running() || c.explorer.Owned()) c.explorer.Stop(access, true);
+-            if (c.farm.Owned()) Require(c.farm.Cleanup(access), "Collection cleanup failed while leaving the scene");
++            // A long teleport can leave the map briefly unprepared (or the player briefly unreadable):
++            // pause automatic collection and resume when the scene is back instead of silently ending the run.
++            if (c.farm.Running() && !stop) Require(c.farm.Suspend(access), "Collection could not be paused while the scene was unavailable");
++            else if (c.farm.Owned()) Require(c.farm.Cleanup(access), "Collection cleanup failed while leaving the scene");
+             else c.farm.Halt(access);
+             if (c.radar.Owned()) c.radar.Stop(runtime);
+             if (c.targets.Owned()) c.targets.Reset(runtime);
