@@ -1,0 +1,282 @@
+diff --git a/locales/host/zh-TW.json b/locales/host/zh-TW.json
+index 4ea5b87..12cd51a 100644
+--- a/locales/host/zh-TW.json
++++ b/locales/host/zh-TW.json
+@@ -58,7 +58,7 @@
+     "settings.repositories.toggle_hint": "啟用或停用該插件來源",
+     "settings.repositories.remove": "移除插件來源",
+     "settings.repositories.add": "新增插件來源",
+-    "settings.repositories.apply": "套用並重新整理",
++    "settings.repositories.apply": "套用並刷新",
+     "settings.repositories.reset": "重設",
+     "settings.repositories.applied": "第三方插件來源已更新",
+     "settings.repositories.apply_failed": "更新失敗：{0}",
+@@ -155,7 +155,7 @@
+     "plugins.updates.up_to_date": "已安裝插件均為最新版本",
+     "plugins.repository.no_match": "來源中沒有符合搜尋條件的插件",
+     "plugins.repository.cached_browse_only": "快取目錄僅供瀏覽",
+-    "plugins.repository.refresh": "重新整理儲存庫",
++    "plugins.repository.refresh": "刷新儲存庫",
+     "plugins.actions.more": "更多插件操作",
+     "plugins.actions.reload_all": "全部重新載入",
+     "plugins.actions.reload_all_pending": "全部重新載入操作正在進行中",
+@@ -189,8 +189,8 @@
+     "repository.uninstall.provider_unavailable": "儲存庫解除安裝服務不可用",
+     "repository.uninstall.queued": "插件解除安裝已排隊",
+     "repository.uninstall.failed": "插件解除安裝失敗：{0}",
+-    "repository.refresh.queued": "儲存庫重新整理已排隊",
+-    "repository.refresh.failed": "儲存庫重新整理失敗：{0}",
++    "repository.refresh.queued": "儲存庫刷新已排隊",
++    "repository.refresh.failed": "儲存庫刷新失敗：{0}",
+     "diagnostics.overview.recent_faults": "近期故障",
+     "diagnostics.overview.runtime": "Runtime",
+     "diagnostics.overview.process": "處理程序",
+@@ -302,7 +302,7 @@
+     "settings.option.preview": "預覽版",
+     "settings.option.nightly": "每日建置版",
+     "settings.updates.automatic": "自動檢查更新",
+-    "settings.updates.automatic_hint": "啟動時安排儲存庫重新整理",
++    "settings.updates.automatic_hint": "啟動時安排儲存庫刷新",
+     "settings.updates.include_disabled": "更新已停用插件",
+     "settings.updates.include_disabled_hint": "更新時一併檢查已停用的插件套件",
+     "settings.diagnostics.log_level": "最低記錄層級",
+@@ -436,7 +436,7 @@
+     "operation.reload_all_awaiting": "正在等待各插件完成重新載入",
+     "operation.reload_all_published": "全部重新載入結果已更新",
+     "repository.state.disabled": "已停用",
+-    "repository.state.refreshing": "正在重新整理",
++    "repository.state.refreshing": "正在刷新",
+     "repository.state.ready": "就緒",
+     "repository.state.degraded": "降級執行",
+     "repository.state.unavailable": "不可用",
+@@ -472,7 +472,7 @@
+     "launcher.dialog.executable_filter": "執行檔",
+     "launcher.path.none_selected": "尚未選擇目錄",
+     "launcher.attach.runtime_version": "執行階段 {0}",
+-    "launcher.process.refresh": "重新整理處理程序清單",
++    "launcher.process.refresh": "刷新處理程序清單",
+     "launcher.process.column.process": "處理程序",
+     "launcher.process.column.pid": "PID",
+     "launcher.process.column.path": "路徑",
+diff --git a/plugins/AppearanceTools/locales/zh-TW.json b/plugins/AppearanceTools/locales/zh-TW.json
+index f2f27c6..ef475b7 100644
+--- a/plugins/AppearanceTools/locales/zh-TW.json
++++ b/plugins/AppearanceTools/locales/zh-TW.json
+@@ -24,7 +24,7 @@
+     "dorm.default": "預設",
+     "dorm.normal": "一般服裝",
+     "restore": "還原衣櫃",
+-    "refresh": "重新整理角色",
++    "refresh": "刷新角色",
+     "clear": "清空本機紀錄",
+     "record-file": "紀錄檔案",
+     "save": "匯出紀錄",
+diff --git a/plugins/AutoPuzzle/locales/zh-TW.json b/plugins/AutoPuzzle/locales/zh-TW.json
+index 214f915..2eb3cad 100644
+--- a/plugins/AutoPuzzle/locales/zh-TW.json
++++ b/plugins/AutoPuzzle/locales/zh-TW.json
+@@ -18,7 +18,7 @@
+     "units.auto": "完成附近玩法",
+     "units.claim": "領取玩法獎勵",
+     "units.delay": "完成延遲（秒）",
+-    "units.refresh": "重新整理謎題",
++    "units.refresh": "刷新謎題",
+     "units.nearby": "解開最近謎題",
+     "units.claim-nearby": "領取附近獎勵",
+     "units.activate": "啟動附近機制",
+diff --git a/plugins/BetterPose/locales/zh-TW.json b/plugins/BetterPose/locales/zh-TW.json
+index f2420f2..b1216ad 100644
+--- a/plugins/BetterPose/locales/zh-TW.json
++++ b/plugins/BetterPose/locales/zh-TW.json
+@@ -36,10 +36,10 @@
+     "target.col-kind": "型別",
+     "target.col-bones": "骨骼",
+     "target.empty": "沒有找到可選擇的實體",
+-    "btn.refresh-targets": "重新整理角色",
++    "btn.refresh-targets": "刷新角色",
+     "btn.local-player": "選擇目前主角",
+     "btn.scan-scene": "掃描場景",
+-    "btn.refresh-anim": "重新整理動畫",
++    "btn.refresh-anim": "刷新動畫",
+     "btn.reset-all": "全部重置",
+     "btn.reload-bones": "重新載入骨骼",
+     "btn.select": "選擇",
+diff --git a/plugins/CombatTools/locales/zh-TW.json b/plugins/CombatTools/locales/zh-TW.json
+index e9f083c..8a08150 100644
+--- a/plugins/CombatTools/locales/zh-TW.json
++++ b/plugins/CombatTools/locales/zh-TW.json
+@@ -5,7 +5,7 @@
+     "tab.features": "功能",
+     "hotkeys.unavailable": "此快捷鍵無法使用，請改用其他組合",
+     "window.title": "戰鬥工具",
+-    "plugin.description": "能量、隱身、星結冷卻、怪物行為、無限衝刺、殺戮光環與奇波擂臺",
++    "plugin.description": "能量、隱身、星結冷卻、怪物行為、無限衝刺、殺戮光環與奇波擂台",
+     "settings.energy": "無限能量",
+     "settings.stealth": "隱身",
+     "settings.capture_cd": "星結無冷卻",
+@@ -18,10 +18,10 @@
+     "settings.flash": "包含閃光奇波",
+     "settings.colorful": "包含異色與星彩奇波",
+     "settings.keep_hp": "保留一滴血",
+-    "settings.ring_kill": "奇波擂臺（對戰 NPC）：擊倒對方上場的奇波",
+-    "settings.ring_guard": "奇波擂臺（對戰 NPC）：我方上場的奇波不掉血",
+-    "settings.ring_interval": "擂臺間隔（秒）",
+-    "settings.ring_hits": "擂臺每隻最多攻擊段數",
++    "settings.ring_kill": "奇波擂台（對戰 NPC）：擊倒對方上場的奇波",
++    "settings.ring_guard": "奇波擂台（對戰 NPC）：我方上場的奇波不掉血",
++    "settings.ring_interval": "擂台間隔（秒）",
++    "settings.ring_hits": "擂台每隻最多攻擊段數",
+     "action.leave": "強制脫戰",
+     "log.operation": "戰鬥工具：{0}：{1}",
+     "log.save": "戰鬥工具設定儲存失敗",
+diff --git a/plugins/EntityTeleport/locales/zh-TW.json b/plugins/EntityTeleport/locales/zh-TW.json
+index 5b26847..d7d3347 100644
+--- a/plugins/EntityTeleport/locales/zh-TW.json
++++ b/plugins/EntityTeleport/locales/zh-TW.json
+@@ -9,7 +9,7 @@
+     "result.invalid": "座標必須是有效數字且位於正負一百萬以內",
+     "window.title": "實體傳送",
+     "settings.track": "每秒更新實體清單",
+-    "action.refresh": "重新整理實體清單",
++    "action.refresh": "刷新實體清單",
+     "kind.unknown": "未分類",
+     "kind.player": "玩家與角色",
+     "kind.monster": "怪物",
+diff --git a/plugins/ExplorationTools/locales/zh-TW.json b/plugins/ExplorationTools/locales/zh-TW.json
+index df4a44a..13adece 100644
+--- a/plugins/ExplorationTools/locales/zh-TW.json
++++ b/plugins/ExplorationTools/locales/zh-TW.json
+@@ -7,7 +7,7 @@
+     "tab.pickup": "範圍拾取",
+     "tab.aura": "採集光環",
+     "error.automatic": "探索失敗，請查看記錄檔後再試",
+-    "error.overview": "無法讀取探索進度，請重新整理後重試",
++    "error.overview": "無法讀取探索進度，請刷新後重試",
+     "error.scene": "請進入場景後再操作",
+     "hotkeys.unavailable": "此快捷鍵無法使用，請改用其他組合",
+     "runtime.1": "小遊戲頁面介面尚未就緒",
+@@ -46,7 +46,7 @@
+     "runtime.34": "解謎破壞物",
+     "runtime.35": "修復機關",
+     "runtime.36": "修復載具",
+-    "runtime.37": "祕境領獎臺",
++    "runtime.37": "祕境領獎台",
+     "runtime.38": "正在等待小遊戲正常退出",
+     "runtime.39": "等待小遊戲退出",
+     "runtime.40": "正在重試關閉獲得窗口",
+@@ -133,8 +133,8 @@
+     "action.reset-visited": "重設已造訪目標",
+     "error.no-target": "沒有符合篩選的未造訪目標",
+     "filter.rare": "僅稀有奇波",
+-    "action.radar": "重新整理全地圖奇波雷達",
+-    "error.radar": "雷達檢索失敗，重新整理後重試",
++    "action.radar": "刷新全地圖奇波雷達",
++    "error.radar": "雷達檢索失敗，刷新後重試",
+     "filter.all": "全部",
+     "egg.shiny": "閃耀蛋",
+     "egg.special": "奇特蛋",
+@@ -170,7 +170,7 @@
+     "farm.stop": "停止自動採集",
+     "farm.skip": "跳過目前採集目標",
+     "farm.reset": "重設採集造訪和計數",
+-    "farm.area": "重新整理附近區域",
++    "farm.area": "刷新附近區域",
+     "farm.pick": "範圍拾取",
+     "farm.pick-items": "採集物與奇波蛋",
+     "farm.pick-chests": "拾取寶箱",
+diff --git a/plugins/HomeAutomation/locales/zh-TW.json b/plugins/HomeAutomation/locales/zh-TW.json
+index accda8a..fc0fb58 100644
+--- a/plugins/HomeAutomation/locales/zh-TW.json
++++ b/plugins/HomeAutomation/locales/zh-TW.json
+@@ -38,7 +38,7 @@
+     "mill.action.fill": "按庫存填滿",
+     "mill.action.clear_targets": "清空目標",
+     "mill.action.clear_list": "清空名單",
+-    "mill.action.refresh": "重新整理",
++    "mill.action.refresh": "刷新",
+     "mill.status.running": "執行中，已下單 {0} 份，領取 {1} 次",
+     "mill.status.mill": "石磨佇列 {0}/{1}，製作中 {2} 份，待領取 {3} 份",
+     "mill.status.error": "錯誤：{0}",
+diff --git a/plugins/MapMarkers/locales/zh-TW.json b/plugins/MapMarkers/locales/zh-TW.json
+index d98df2e..232ff9c 100644
+--- a/plugins/MapMarkers/locales/zh-TW.json
++++ b/plugins/MapMarkers/locales/zh-TW.json
+@@ -16,7 +16,7 @@
+     "state.picking_chests": "正在開啟寶箱 {0}/{1}，已開啟 {2}",
+     "table.position": "世界座標",
+     "kind.starbound": "星結奇波",
+-    "action.refresh": "重新整理",
++    "action.refresh": "刷新",
+     "table.name": "名稱",
+     "kind.challenge": "探索挑戰",
+     "action.teleport": "傳送",
+diff --git a/plugins/PlayerTeleport/locales/zh-TW.json b/plugins/PlayerTeleport/locales/zh-TW.json
+index 8a7629c..189fd6e 100644
+--- a/plugins/PlayerTeleport/locales/zh-TW.json
++++ b/plugins/PlayerTeleport/locales/zh-TW.json
+@@ -22,7 +22,7 @@
+     "action.teleport": "傳送受控玩家",
+     "roles.title": "其他玩家與角色實體",
+     "settings.track_roles": "每 5 秒更新角色清單",
+-    "roles.rescan": "重新整理角色清單",
++    "roles.rescan": "刷新角色清單",
+     "settings.page_size": "每頁筆數",
+     "roles.page": "第 {0}/{1} 頁；共 {2} 個角色實體",
+     "roles.move": "移動此角色",
+diff --git a/plugins/RouteCapture/locales/zh-TW.json b/plugins/RouteCapture/locales/zh-TW.json
+index 1ef884a..6bacaca 100644
+--- a/plugins/RouteCapture/locales/zh-TW.json
++++ b/plugins/RouteCapture/locales/zh-TW.json
+@@ -181,13 +181,13 @@
+     "lua.message_156": "已記錄特殊個體",
+     "automation.return_to_game": "關閉管理介面並切回遊戲以繼續",
+     "automation.schedule_failed": "無法調度自動化任務",
+-    "automation.crafting": "正在制作星結卡",
++    "automation.crafting": "正在製作星結卡",
+     "automation.releasing": "正在放生選定奇波",
+     "automation.configuration_error": "檢查外部命令及自動化設定後重新開始捕捉",
+-    "automation.crafted": "星結卡制作完成",
++    "automation.crafted": "星結卡製作完成",
+     "automation.released": "奇波放生完成",
+     "automation.failed": "自動化失敗（錯誤 {0}），60 秒後重試",
+-    "mining.failed": "挖礦不可用，請檢查運行日志",
++    "mining.failed": "挖礦不可用，請檢查運行日誌",
+     "mode.list": "名單",
+     "mode.spot_capture": "定點捕捉",
+     "mode.spot_kill": "定點擊殺",
+@@ -213,11 +213,11 @@
+     "set.release_threshold": "倉庫數量門檻值",
+     "set.release_talents": "放生資質",
+     "set.release_command": "外部放生命令",
+-    "set.auto_craft": "星結卡不足時自動制作",
++    "set.auto_craft": "星結卡不足時自動製作",
+     "set.craft_threshold": "星結卡數量門檻值",
+     "set.craft_command": "外部製作命令",
+     "automation.run_release": "立即放生",
+-    "automation.run_craft": "立即制作",
++    "automation.run_craft": "立即製作",
+     "automation.cancel": "取消自動化",
+     "routes.file_failed": "路線檔案操作失敗（狀態 {0}）",
+     "routes.imported": "已匯入路線",
+diff --git a/plugins/TrialKibo/locales/zh-TW.json b/plugins/TrialKibo/locales/zh-TW.json
+index 8cf9862..d2a1212 100644
+--- a/plugins/TrialKibo/locales/zh-TW.json
++++ b/plugins/TrialKibo/locales/zh-TW.json
+@@ -144,7 +144,7 @@
+     "trial.text-162": "該坐騎未生成實體（mid=0），已自動下馬恢復角色，避免卡虛空詳見日誌",
+     "trial.text-164": "未選擇",
+     "trial.text-165": "預設",
+-    "trial.text-173": "清單中沒有項目，請先到預設頁匯出對照表，再重新整理",
++    "trial.text-173": "清單中沒有項目，請先到預設頁匯出對照表，再刷新",
+     "trial.text-174": "設定預設槽：",
+     "trial.text-181": "自訂暱稱 (留空用預設名)",
+     "trial.text-182": "奇波造型：",
+@@ -213,7 +213,7 @@
+     "trial.text-249": "裝備3號位##slot3",
+     "trial.text-250": "清理試用奇波##picker",
+     "trial.text-251": "匯出對照表##picker",
+-    "trial.text-252": "重新整理清單##picker",
++    "trial.text-252": "刷新清單##picker",
+     "trial.text-253": "奇波診斷##picker",
+     "trial.text-254": "等級 (1-90)##man",
+     "trial.text-255": "好感度等級 (1-10)##man",
