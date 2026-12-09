@@ -31,6 +31,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <utility>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -122,6 +123,13 @@ const Kind kKinds[] = {
 // kinds of the dictionary are read from the second one to the last one, and
 // every node is read once.
 constexpr std::int32_t kSievingFirst = 2;
+// How many nodes of the map one Game frame reads before it gives the frame
+// back. The map of the game holds thousands of nodes, and reading all of them
+// in one callback stalls the game.
+constexpr std::int32_t kNodeBudget = 64;
+// How many markers one Game frame asks the world about before it gives the
+// frame back.
+constexpr std::int32_t kMarkerBudget = 32;
 constexpr std::int32_t kSievingLast = 48;
 
 // The kinds the player asked for. They come first, in this order.
@@ -750,6 +758,7 @@ struct Context {
     // The answer of the server to the interaction of a chest or an egg.
     cabbird::plugins::native::ReplyInbox pickupReply;
     std::int32_t pickupReplyObjectId{};
+    bool pickupButtonOpened_{};
     const CabbirdUnityPlayerServiceV1* player{};
     const CabbirdUnityPlayerTeleportServiceV1* teleport{};
     // The service that restores the state of the game before the plugin stops.
@@ -771,13 +780,33 @@ struct Context {
     std::atomic<std::int32_t> command{static_cast<std::int32_t>(Command::None)};
     std::atomic_bool publishRequested{false};
     std::atomic_bool manualRequested{false};
+    // The map the asked place stands in, or zero when it is not known. The map
+    // the player is in is asked of the game when the place is asked for.
+    std::atomic<std::int32_t> manualMap{0};
     // A marker of another map. The game takes the player there, because the
     // coordinates of another map do not mean anything here.
-    std::atomic_bool manualCrossMap{false};
     std::atomic_bool crossMapRequested{false};
     std::atomic_bool crossMapBusy{false};
     std::atomic<std::int32_t> crossMapTarget{0};
-    double crossMapTimer{0.0};
+    // The way to the marker of another map, step by step. Game thread only.
+    struct CrossMove {
+        std::int32_t map{};
+        std::array<double, 3> position{};
+        double started{};
+        // The big map was asked for the transfer, and its question answered.
+        bool asked{};
+        double answeredAt{};
+        // The game was asked to load the map on its own.
+        bool worldAsked{};
+        // Since when the map is there, and the moves made in it.
+        double readyAt{};
+        double movedAt{};
+        std::int32_t moves{};
+    } crossMove_;
+    // The player is put at the place of the marker, by the next update.
+    bool crossMapMove_{};
+    // The pages the wait for the question of the big map said last.
+    std::string crossMapPages_;
     std::atomic<std::int32_t> manualTarget{0};
     // The place of the marker the player wants to be moved to.
     std::atomic<std::array<double, 3>> manualPosition{{0.0, 0.0, 0.0}};
@@ -906,21 +935,15 @@ struct Context {
     // The place the player is asked to go to.
     std::atomic_bool pickupTeleportRequest{false};
     std::atomic<std::array<double, 3>> pickupTeleportPosition{{0.0, 0.0, 0.0}};
-    // The place the player asked to go to by hand.
-    std::atomic_bool placeTeleportRequested{false};
-    std::atomic<std::int32_t> placeTeleportId{0};
-    // Whether the move to that place is still on its way.
-    bool placeTeleportWaiting_{false};
-    bool placeTeleportAsked_{false};
-    double placeTeleportTimer_{};
-    Egg placeTeleportTarget_{};
     // Whether the traced targets are read again.
     std::atomic<bool> tracedRequested{false};
     // The map the player is in is written by the scan and read by the window.
     std::atomic<std::int32_t> worldId_{0};
+    // How long until the game is asked again which map the player is in.
+    double worldPoll_{0.0};
     std::uint32_t mapId_{};
     // The lists whose system was not ready.
-    std::vector<const char*> broken_;
+    bool mapNodeReadFailed_{};
     // The area every marker stands in, by the number the game uses.
     std::map<std::int32_t, std::int32_t> markerArea_;
     // Where the scan was when it faulted. A plain buffer, because the guard
@@ -932,8 +955,71 @@ struct Context {
     // How many frames until the map is read again after the game was not
     // ready.  The plugin often starts before the world of the game is there.
     int retryIn_{};
+    // Scan progresses through bounded groups of work across Game updates.
+    std::uint32_t scanStage_{};
+    std::size_t scanMapIndex_{};
+    std::vector<std::int32_t> scanMapIds_;
+    std::set<std::tuple<std::int32_t, std::int32_t, std::int32_t>> scanSeenNodes_;
+    // Where the walk of the nodes of the current map stands.
+    std::int32_t nodeCursorKind_{};
+    std::int32_t nodeCursorIndex_{};
+    // Where the walk of the completion of the markers stands.
+    std::size_t scanCompleteIndex_{};
     CabbirdGenerationHandleV1 window{};
 };
+
+// The stages of the scan.
+//
+// The scan of the map is split into bounded groups of work, because one Game
+// callback may not walk the whole map. Every stage either finishes at once or
+// keeps its cursor in the context and goes on at the next frame.
+enum class ScanStage : std::uint32_t {
+    // No scan is running.
+    Idle,
+    // The maps are listed and the state of the scan before is given back.
+    Begin,
+    // The nodes of the maps are read, a bounded number per frame.
+    Nodes,
+    // The viewpoints of the map are read.
+    Viewpoints,
+    // The places where the eggs can appear are read.
+    EggGroups,
+    // The chests of the map are read.
+    Chests,
+    // The markers are cleaned up and their progress is read.
+    Progress,
+    // The world is asked which goals are done, a bounded number per frame.
+    Done,
+    // The eggs of the world are read.
+    Eggs,
+};
+
+// Clears the scan cursors without touching Game-domain handles.
+void ResetScanCursors(Context& c) {
+    c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Idle);
+    c.scanMapIndex_ = 0;
+    c.scanMapIds_.clear();
+    c.scanSeenNodes_.clear();
+    c.nodeCursorKind_ = kSievingFirst;
+    c.nodeCursorIndex_ = 0;
+    c.scanCompleteIndex_ = 0;
+    c.retryIn_ = 0;
+}
+
+// Gives the scan back to its beginning.
+//
+// A scan that is cut short by a refresh or by the plugin stopping must not
+// leave a cursor behind: the next scan would go on from a place that does not
+// belong to it, and the nodes that were kept would be held for nothing. This
+// runs in the Game domain, where IL2CPP handles can be freed.
+void ResetScanState(const Runtime& runtime, Context& c) {
+    ResetScanCursors(c);
+    if (!c.nodeHandles_.empty()) {
+        const auto& api = runtime.Functions();
+        for (const auto handle : c.nodeHandles_) api.il2cpp_gchandle_free(handle);
+        c.nodeHandles_.clear();
+    }
+}
 
 // The settings as they are, for the game thread to work on a copy.
 Settings Snapshot(Context& c) {
@@ -1474,7 +1560,9 @@ void ReadEggGroups(const Runtime& runtime, Context& c) {
         if (!kinds[group]) continue;
         Egg point;
         point.id = id;
-        point.objectId = id;
+        // This is a spawn-point table key, not an instantiated world-object ID.
+        // The live object ID is filled only from the current map object list.
+        point.objectId = 0;
         point.mapId = scene;
         point.position = place;
         point.hasPosition = true;
@@ -1750,15 +1838,51 @@ bool WorldCreatePosition(const Runtime& runtime, std::int32_t id, Vector3& out) 
 }
 
 // The text of a string of the game.
+//
+// A managed string of the game is UTF-16, so its characters are turned into
+// UTF-8: a character outside the basic plane takes two code units, and a
+// character that is read as a single byte would be cut in half.
 std::string ManagedString(const Runtime& runtime, Object* object) {
     if (!object) return {};
     const auto& api = runtime.Functions();
     const auto size = api.il2cpp_string_length(object);
     const auto* chars = api.il2cpp_string_chars(object);
     if (!chars || size <= 0 || size > 512) return {};
-    std::string out(static_cast<std::size_t>(size), '\0');
-    for (std::int32_t index = 0; index < size; ++index)
-        out[static_cast<std::size_t>(index)] = static_cast<char>(chars[index]);
+    std::string out;
+    out.reserve(static_cast<std::size_t>(size));
+    for (std::int32_t index = 0; index < size; ++index) {
+        std::uint32_t code = static_cast<std::uint16_t>(chars[index]);
+        if (code >= 0xD800 && code <= 0xDBFF) {
+            if (index + 1 < size) {
+                const auto low = static_cast<std::uint16_t>(chars[index + 1]);
+                if (low >= 0xDC00 && low <= 0xDFFF) {
+                    code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                    ++index;
+                } else {
+                    code = 0xFFFD;
+                }
+            } else {
+                code = 0xFFFD;
+            }
+        } else if (code >= 0xDC00 && code <= 0xDFFF) {
+            code = 0xFFFD;
+        }
+        if (code < 0x80) {
+            out.push_back(static_cast<char>(code));
+        } else if (code < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+        } else if (code < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (code >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+        }
+    }
     return out;
 }
 
@@ -1775,14 +1899,7 @@ std::string ObjectDebugInfo(const Runtime& runtime, Object* map, std::int32_t id
     void* arguments[]{&id};
     Object* result{};
     if (!Invoke(runtime, method, map, arguments, result) || !result) return {};
-    const auto& api = runtime.Functions();
-    const auto size = api.il2cpp_string_length(result);
-    const auto* chars = api.il2cpp_string_chars(result);
-    if (!chars || size <= 0 || size > 512) return {};
-    std::string text(static_cast<std::size_t>(size), '\0');
-    for (std::int32_t index = 0; index < size; ++index)
-        text[static_cast<std::size_t>(index)] = static_cast<char>(chars[index]);
-    return text;
+    return ManagedString(runtime, result);
 }
 
 // The name of the kind of a chest.  The game names the chests by what they
@@ -2014,29 +2131,6 @@ bool ObjectTaken(const Runtime& runtime, Object* map, std::int32_t id, bool& act
     const bool known = ServerState(runtime, map, id, serverComplete, serverActive);
     active = known ? serverActive : ObjectActive(runtime, map, id);
     return world || (known && serverComplete);
-}
-
-// The places where the eggs of the game can appear.
-//
-// The eggs do not stand still: the game keeps a list of places for every group
-// of eggs, and the place of every egg of the group is in that list.  The list
-// is the table of the places where the game puts the eggs back, so it holds
-// every place an egg can be at, whether there is an egg there at the moment
-// or not.
-//
-// The table gives one row at a time, so the rows are walked.  The groups of
-// the eggs are told apart by the actions of their places: the places of the
-// eggs carry the action of the egg, and the other places do not.  Game domain
-// only.
-void ReadEggPlaces(const Runtime& runtime, Context& c) {
-    // The places of the eggs are the rows of the table of the places where the
-    // game puts the objects back.  The table gives one row at a time, and the
-    // rows are numbered, so the rows are walked from the number of the first
-    // one.  The number of the first row is found by the game itself: the
-    // table of the map is asked for the row of the map that is loaded, and the
-    // number of that row is the beginning of the walk.
-    (void)runtime;
-    (void)c;
 }
 
 // The kind of interaction that picks an egg up.
@@ -2355,8 +2449,9 @@ bool ReadPickupCode(cabbird::plugins::native::Runtime& native, Context& c,
                 " x " + std::to_string(count));
         }
         for (auto* item : list(property(payload, "dropIds", "@ref"))) {
-            const auto id = tables && tables->IsTable(item) ? tables->Integer(item)
-                : native.Value<std::uint32_t>(item);
+            // The entries of dropIds are plain numbers, so the number is read
+            // from the entry itself and never asked of the table reader.
+            const auto id = native.Value<std::uint32_t>(item);
             if (id) append("drop " + std::to_string(id));
         }
     } catch (...) {}
@@ -2412,11 +2507,9 @@ std::string InteractOptionsText(const Runtime& runtime, std::int32_t id, std::in
         Object* value{};
         if (Invoke(runtime, getOptions, row, nullptr, value) && value) {
             const auto size = api.il2cpp_string_length(value);
-            const auto* chars = api.il2cpp_string_chars(value);
-            if (chars && size > 0 && size < 200) {
-                text += "the options are ";
-                for (std::int32_t index = 0; index < size; ++index)
-                    text += static_cast<char>(chars[index]);
+            if (size > 0 && size < 200) {
+                const auto options = ManagedString(runtime, value);
+                if (!options.empty()) text += "the options are " + options;
             }
         }
     }
@@ -2591,12 +2684,8 @@ std::string ModelName(const Runtime& runtime, Object* object) {
     Object* text = api.il2cpp_runtime_invoke(getName, model, nullptr, &exception);
     if (!text || exception) return {};
     const auto size = api.il2cpp_string_length(text);
-    const auto* chars = api.il2cpp_string_chars(text);
-    if (!chars || size <= 0 || size > 128) return {};
-    std::string out(static_cast<std::size_t>(size), '\0');
-    for (std::int32_t index = 0; index < size; ++index)
-        out[static_cast<std::size_t>(index)] = static_cast<char>(chars[index]);
-    return out;
+    if (size <= 0 || size > 128) return {};
+    return ManagedString(runtime, text);
 }
 
 // What the game knows about the player right now.
@@ -2626,8 +2715,8 @@ PlayerState ReadPlayerState(const Runtime& runtime) {
     if (getControl && Invoke(runtime, getControl, nullptr, nullptr, handle) && handle) {
         const auto* storage = runtime.Functions().il2cpp_object_unbox(handle);
         auto* battleMgr = runtime.FindClassAnyImage("Lens.Gameplay.Modules.BigWorld", "BattleManager");
-        const auto* inBattle = battleMgr ? Static(runtime, battleMgr, "IsInBattle", {},
-            "Lens.Gameplay.Modules.BigWorld.EntityHandle") : nullptr;
+        const auto* inBattle = battleMgr ? Static(runtime, battleMgr, "IsInBattle",
+            {"Lens.Gameplay.Modules.BigWorld.EntityHandle"}, "System.Boolean") : nullptr;
         if (inBattle && storage) {
             void* arguments[]{const_cast<void*>(storage)};
             Object* result{};
@@ -2685,6 +2774,9 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
     if (!dictionary) return ChestPress::Unavailable;
     bool found = false;
     Object* candidate = nullptr;
+    std::map<const Class*, const Method*> positionMethods;
+    std::map<const Class*, const Method*> sidMethods;
+    std::map<const Class*, const Method*> actionMethods;
     std::string chosen;
     std::string chosenModel;
     ForEachIntObjectDictionary(runtime, dictionary, [&](std::int32_t, Object* object) -> bool {
@@ -2694,8 +2786,13 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
         if (!isEnabled || !Value(runtime, isEnabled, object, nullptr, enabled) || !enabled) return true;
         // The action of the thing, which says what it is.
         Object* action{};
-        const auto* getAction = Member(runtime, object, "GetAction", {},
-            "Azur.Gameplay.World.WorldInteract.WorldInteractActionBase");
+        const auto* objectClass = runtime.Functions().il2cpp_object_get_class(object);
+        const auto* getAction = actionMethods.count(objectClass) ? actionMethods[objectClass] : nullptr;
+        if (!getAction) {
+            getAction = Member(runtime, object, "GetAction", {},
+                "Azur.Gameplay.World.WorldInteract.WorldInteractActionBase");
+            if (getAction) actionMethods.emplace(objectClass, getAction);
+        }
         if (!getAction || !Invoke(runtime, getAction, object, nullptr, action) || !action) return true;
         const auto name = ClassName(runtime, action);
         // A chest that answers with a page of rewards is left to the player.
@@ -2722,16 +2819,22 @@ ChestPress PressChestButton(const Runtime& runtime, Context& c, const Vector3& p
         }
         // The chest stands near the player.
         Vector3 point{};
-        const auto* position = runtime.FindMethod(
-            const_cast<Class*>(runtime.Functions().il2cpp_object_get_class(object)),
-            "GetWorldPosition", 0);
+        const auto* position = positionMethods.count(objectClass) ? positionMethods[objectClass] : nullptr;
+        if (!position) {
+            position = runtime.FindMethod(const_cast<Class*>(objectClass), "GetWorldPosition", 0);
+            if (position) positionMethods.emplace(objectClass, position);
+        }
         if (!position || !ReadPoint(runtime, position, object, point)) return true;
         const float dx = point.x - player.x;
         const float dy = point.y - player.y;
         const float dz = point.z - player.z;
         if (dx * dx + dy * dy + dz * dz > 25.0f) return true;
         std::int32_t number{};
-        const auto* sidMethod = Member(runtime, object, "GetSID", {}, "System.Int32");
+        const auto* sidMethod = sidMethods.count(objectClass) ? sidMethods[objectClass] : nullptr;
+        if (!sidMethod) {
+            sidMethod = Member(runtime, object, "GetSID", {}, "System.Int32");
+            if (sidMethod) sidMethods.emplace(objectClass, sidMethod);
+        }
         if (!sidMethod || !Value(runtime, sidMethod, object, nullptr, number)) return true;
         sid = number;
         candidate = object;
@@ -3101,11 +3204,7 @@ void ReadEggs(const Runtime& runtime, Context& c) {
             }
         }
     }
-    // The places where the eggs of the game can appear.
-    ReadEggPlaces(runtime, c);
-    // The places of every map, read from the table of the game.
-    c.allEggPlaces_.clear();
-    ReadEggGroups(runtime, c);
+    // The places of every map were read in the scan's egg-group stage.
     for (const auto& place : c.allEggPlaces_) {
         Egg point = place;
         point.mapName = nameOf(place.mapId);
@@ -3484,30 +3583,45 @@ bool RebuildDailyQueue(const Runtime& runtime, Context& c, std::int32_t world) {
         item.isDaily = true;
         items.push_back(item);
     }
-    if (items.empty()) return false;
     std::vector<Pickup> queue;
+    std::set<std::pair<std::int32_t, std::int32_t>> queued;
     const auto index = c.pickupRunIndex.load();
-    if (index >= 0 && static_cast<std::size_t>(index) < c.pickupQueue_.size())
-        queue.push_back(c.pickupQueue_[static_cast<std::size_t>(index)]);
-    if (!queue.empty()) {
-        auto& current = queue.back();
-        for (const auto& item : items) {
-            if (current.isDaily && current.objectId == 0 && current.placeId == item.placeId) {
-                current = item;
-                break;
+    const Pickup* current = index >= 0 && static_cast<std::size_t>(index) < c.pickupQueue_.size()
+        ? &c.pickupQueue_[static_cast<std::size_t>(index)] : nullptr;
+    if (current && current->isDaily && current->mapId == world) {
+        auto resolved = *current;
+        if (resolved.objectId == 0) {
+            for (const auto& item : items) {
+                if (item.placeId == resolved.placeId) {
+                    resolved = item;
+                    break;
+                }
             }
         }
+        if (resolved.objectId != 0) {
+            queue.push_back(std::move(resolved));
+            queued.emplace(queue.back().mapId, queue.back().objectId);
+        }
     }
-    for (const auto& item : items)
-        if (queue.empty() || item.objectId != queue.front().objectId) queue.push_back(item);
-    // The places of the other maps the run did not walk yet.
-    for (auto late = index + 1; late >= 0 && static_cast<std::size_t>(late) < c.pickupQueue_.size(); ++late)
-        if (c.pickupQueue_[static_cast<std::size_t>(late)].mapId != world)
-            queue.push_back(c.pickupQueue_[static_cast<std::size_t>(late)]);
+    for (const auto& item : items) {
+        if (queued.emplace(item.mapId, item.objectId).second) queue.push_back(item);
+    }
+    // Keep only the not-yet-walked entries for the other maps.
+    for (auto late = index + 1; late >= 0 && static_cast<std::size_t>(late) < c.pickupQueue_.size(); ++late) {
+        const auto& item = c.pickupQueue_[static_cast<std::size_t>(late)];
+        if (item.mapId == world || !queued.emplace(item.mapId, item.objectId).second) continue;
+        queue.push_back(item);
+    }
     Note(c, "the map service lists " + std::to_string(items.size()) +
         " daily chests of the map " + std::to_string(world) +
         " that are not opened: the rest of the places of the map are not walked");
     c.pickupQueue_ = std::move(queue);
+    c.pickupRunIndex.store(0);
+    // The map lists no chest left to open, so the run has nothing to walk.
+    if (c.pickupQueue_.empty()) {
+        c.pickupRunActive.store(false);
+        c.pickupStep_ = PickupStep::Idle;
+    }
     c.pickupDailyListKnown_ = true;
     c.pickupRunTotal.store(static_cast<std::int32_t>(c.pickupQueue_.size()));
     return true;
@@ -3706,7 +3820,8 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                 // A map just entered lists its daily chests from now on.  The
                 // rest of the run is made anew of the chests it lists, and the
                 // item is read again on the next step.
-                if (pickup.isDaily) {
+                // A run of one chest is that chest alone, so nothing is added.
+                if (pickup.isDaily && c.pickupRunAll.load()) {
                     RebuildDailyQueue(runtime, c, world);
                     return;
                 }
@@ -3760,7 +3875,7 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                 // The map service did not list the chests of the map when the
                 // run began.  It may list them now that the player is in the
                 // map, and then the places with no chest need not be walked.
-                if (!c.pickupDailyListKnown_ &&
+                if (c.pickupRunAll.load() && !c.pickupDailyListKnown_ &&
                     RebuildDailyQueue(runtime, c, CurrentWorldId(runtime))) {
                     // The queue was made anew: the item is read again.
                     return;
@@ -3835,6 +3950,7 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
             } else {
                 // The things in the bag are counted before the chest is
                 // opened, so that the reward of the chest can be seen.
+                c.pickupButtonOpened_ = false;
                 BagFingerprint(runtime, c.pickupBag_);
                 Vector3 player{};
                     {
@@ -3856,6 +3972,7 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                     // pressed for the chest that stands near the player.
                     press = PressChestButton(runtime, c, player, sid);
                     if (press == ChestPress::Pressed) {
+                        c.pickupButtonOpened_ = true;
                         say("the button of the game was pressed, the sid is " + std::to_string(sid));
                     } else {
                         // The other way the game opens a chest: the map
@@ -3988,14 +4105,32 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
                 return;
             }
             if (!pickup.isEgg) {
-                // The answer of the server is the truth about the chest: it
-                // says whether the chest was opened and what it gave.
-                std::int32_t answer = 0;
-                std::string detail;
-                const bool answered = ReadPickupCode(native, c, answer, detail);
+                // A chest opened with the in-world interaction button does not
+                // use the native reply inbox. Its reward is the independent
+                // success signal for that path.
                 Bag after;
                 BagFingerprint(runtime, after);
                 const std::int32_t grew = after.total - c.pickupBag_.total;
+                const bool nativeReply = !c.pickupButtonOpened_ &&
+                    c.pickupReplyObjectId == pickup.objectId;
+                if (grew > 0 || (!nativeReply && (complete || !local))) {
+                    c.pickupRunPicked.fetch_add(1);
+                    say(grew > 0 ? "the chest reward arrived, the bag grew by " + std::to_string(grew)
+                        : "the chest interaction completed and the chest left the world");
+                    NextPickup(c);
+                    return;
+                }
+                // If the native map-service path was used, its reply inbox is
+                // the authoritative answer for this request.
+                std::int32_t answer = 0;
+                std::string detail;
+                const bool answered = nativeReply && ReadPickupCode(native, c, answer, detail);
+                if (!nativeReply) {
+                    c.pickupRunSkipped.fetch_add(1);
+                    say("the chest interaction did not produce a reward or a world-state change");
+                    NextPickup(c);
+                    return;
+                }
                 if (answered && answer == 0) {
                     // The server was pleased, and the chest gave its reward.
                     c.pickupRunPicked.fetch_add(1);
@@ -4081,29 +4216,37 @@ void RunPickup(const Runtime& runtime, cabbird::plugins::native::Runtime& native
 // The manager holds the nodes of the map in one dictionary, and the key of a
 // node is the kind of node it is. That is the same division the map itself
 // shows, so the kinds here are the kinds the player sees.
-void ReadNodes(const Runtime& runtime, Context& c, Object* manager,
-    const std::vector<std::int32_t>& mapIds) {
+//
+// One call reads at most kNodeBudget nodes and then gives the frame back. The
+// cursor in the context says where the next call goes on: a managed list may
+// not be held across a frame, so the list is asked for again and the cursor
+// walks over it. Returns true when every node of the map was read.
+bool ReadNodes(const Runtime& runtime, Context& c, Object* manager, std::int32_t mapId,
+    std::set<std::tuple<std::int32_t, std::int32_t, std::int32_t>>& seenNodes) {
     auto* managerClass = const_cast<Class*>(runtime.Functions().il2cpp_object_get_class(manager));
     const auto* getDic = managerClass
         ? runtime.FindMethodBySignature(managerClass, "GetMapNodeDic", {"System.Int32", "System.Boolean"}) : nullptr;
-    // The nodes that were read already, by the map they are in, the number
-    // they carry and the kind of node they are.
-    std::set<std::tuple<std::int32_t, std::int32_t, std::int32_t>> seenNodes;
     if (!getDic) {
         c.detail_ = "the map nodes are unavailable";
-        return;
+        c.nodeCursorKind_ = kSievingFirst;
+        c.nodeCursorIndex_ = 0;
+        return true;
     }
-    for (const auto mapId : mapIds) {
-        // The list with every node is the one the game gives when it is asked
-        // for the nodes that are not finished yet.  The other list holds only
-        // the nodes the game has loaded, so it is not read.
-        for (const auto showAll : {false}) {
-            auto id = mapId;
-            bool all = showAll;
-            void* args[]{&id, &all};
-            Object* dictionary{};
-            if (!Invoke(runtime, getDic, manager, args, dictionary) || !dictionary) continue;
-            Root dictionaryRoot(runtime, dictionary);
+    std::int32_t budget = kNodeBudget;
+    // The list with every node is the one the game gives when it is asked for
+    // the nodes that are not finished yet. The other list holds only the nodes
+    // the game has loaded, so it is not read.
+    {
+        auto id = mapId;
+        bool all = false;
+        void* args[]{&id, &all};
+        Object* dictionary{};
+        if (!Invoke(runtime, getDic, manager, args, dictionary) || !dictionary) {
+            c.nodeCursorKind_ = kSievingFirst;
+            c.nodeCursorIndex_ = 0;
+            return true;
+        }
+        Root dictionaryRoot(runtime, dictionary);
             // The dictionary is keyed by the kind of node. Its indexer is used
             // instead of its enumerator, because a key that is not in the
             // dictionary simply answers with nothing.
@@ -4115,7 +4258,9 @@ void ReadNodes(const Runtime& runtime, Context& c, Object* manager,
             const auto* indexer = getItem ? getItem : getItemInt;
             std::snprintf(c.step_, sizeof(c.step_), "indexer:%s", indexer ? (getItem ? "enum" : "int") : "none");
             if (!indexer) {
-                continue;
+                c.nodeCursorKind_ = kSievingFirst;
+                c.nodeCursorIndex_ = 0;
+                return true;
             }
             // The kind of node every kind of the dictionary holds.
             // The dictionary is keyed by the kind the game files the nodes
@@ -4124,24 +4269,42 @@ void ReadNodes(const Runtime& runtime, Context& c, Object* manager,
             // the kind they carry, so that the list of the game is the list
             // here as well.
             for (std::int32_t sieving = kSievingFirst; sieving <= kSievingLast; ++sieving) {
+                // The kinds before the cursor were walked by an earlier frame.
+                if (sieving < c.nodeCursorKind_) continue;
                 std::snprintf(c.step_, sizeof(c.step_), "kind %d", sieving);
                 auto kind = sieving;
                 void* keyArgs[]{&kind};
                 Object* list{};
-                if (!Invoke(runtime, indexer, dictionaryRoot.get(), keyArgs, list) || !list) continue;
+                if (!Invoke(runtime, indexer, dictionaryRoot.get(), keyArgs, list) || !list) {
+                    // A kind the dictionary does not hold is skipped whole.
+                    c.nodeCursorIndex_ = 0;
+                    continue;
+                }
                 std::snprintf(c.step_, sizeof(c.step_), "count %d", sieving);
                 Root listRoot(runtime, list);
                 const auto* countMethod = Member(runtime, listRoot.get(), "get_Count", {}, "System.Int32");
                 std::int32_t count{};
-                if (!countMethod || !Value(runtime, countMethod, listRoot.get(), nullptr, count) || count <= 0)
+                if (!countMethod || !Value(runtime, countMethod, listRoot.get(), nullptr, count) || count <= 0) {
+                    c.nodeCursorIndex_ = 0;
                     continue;
+                }
                 const auto* item = Member(runtime, listRoot.get(), "get_Item", {"System.Int32"},
                     "Lens.Gameplay.UI.MapNodeBase");
-                if (!item) continue;
+                if (!item) {
+                    c.nodeCursorIndex_ = 0;
+                    continue;
+                }
                 // Every kind is read, so the markers of the map can be told
-                // apart by their names and their icons.
-                const bool wanted = true;
-                for (std::int32_t index = 0; index < count && wanted; ++index) {
+                // apart by their names and their icons. The walk goes on where
+                // the frame before stopped, and it stops when the budget of
+                // this frame is spent.
+                for (std::int32_t index = c.nodeCursorIndex_; index < count; ++index) {
+                    if (budget <= 0) {
+                        c.nodeCursorKind_ = sieving;
+                        c.nodeCursorIndex_ = index;
+                        return false;
+                    }
+                    --budget;
                     std::snprintf(c.step_, sizeof(c.step_), "node %d", sieving);
                     Object* node{};
                     void* indexArgs[]{&index};
@@ -4189,27 +4352,25 @@ void ReadNodes(const Runtime& runtime, Context& c, Object* manager,
                     marker.kind = marker.type;
                     c.markers_.push_back(std::move(marker));
                 }
+                c.nodeCursorIndex_ = 0;
             }
-        }
     }
+    c.nodeCursorKind_ = kSievingFirst;
+    c.nodeCursorIndex_ = 0;
+    return true;
 }
 
 // The same, under the guard that keeps a fault in the game's memory from
-// taking the game down.
-void ReadNodesGuarded(const Runtime& runtime, Context& c, Object* manager,
-    const std::vector<std::int32_t>& mapIds) noexcept {
+// taking the game down. Says whether every node of the map was read.
+bool ReadNodesGuarded(const Runtime& runtime, Context& c, Object* manager, std::int32_t mapId,
+    std::set<std::tuple<std::int32_t, std::int32_t, std::int32_t>>& seenNodes) noexcept {
     __try {
-        ReadNodes(runtime, c, manager, mapIds);
+        return ReadNodes(runtime, c, manager, mapId, seenNodes);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        c.broken_.push_back("GetMapNodeDic");
-        // The place the fault happened is written into the log: it is the one
-        // thing that says where the reading of the game went wrong. The
-        // message is built in a plain buffer, for a fault must not allocate.
-        char message[192]{};
-        std::snprintf(message, sizeof(message),
-            "MapMarkers: a fault in the game's memory while the map was read: %s", c.step_);
-        if (c.core && c.core->log)
-            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(message));
+        c.mapNodeReadFailed_ = true;
+        c.nodeCursorKind_ = kSievingFirst;
+        c.nodeCursorIndex_ = 0;
+        return true;
     }
 }
 
@@ -4256,55 +4417,6 @@ bool ForEachObjectValue(const Runtime& runtime, Object* dictionary, Fn&& visit) 
         if (!visit(value)) break;
     }
     return true;
-}
-
-// Enumerate one of the game's tables and hand every row to the visitor.
-template <class Fn>
-bool WalkTable(const Runtime& runtime, Context& c, const char* tableName, const char* rowType,
-    Fn&& visit) {
-    auto* klass = runtime.FindClassAnyImage("Azur.Gameplay.Table", tableName);
-    if (!klass) return false;
-    const auto& api = runtime.Functions();
-    const std::string type = std::string("Azur.Gameplay.Table.") + tableName;
-    // The game's own instance, when it has already loaded the table.
-    Object* table{};
-    {
-        auto* field = runtime.FindField(klass, "s_Instance");
-        if (field && runtime.TypeName(api.il2cpp_field_get_type(field)) == type)
-            api.il2cpp_field_static_get_value(field, &table);
-    }
-    if (!table) {
-        const auto* get = runtime.FindMethodBySignature(klass, "GetInstance", {"System.Boolean"});
-        if (!get) return false;
-        bool force{};
-        void* args[]{&force};
-        if (!Invoke(runtime, get, nullptr, args, table) || !table) return false;
-    }
-    Root tableRoot(runtime, table);
-    Object* enumeratorObject{};
-    if (!Invoke(runtime, Member(runtime, tableRoot.get(), "GetEnumerator", {}), tableRoot.get(), nullptr,
-            enumeratorObject) || !enumeratorObject) return false;
-    Root root(runtime, enumeratorObject);
-    const auto* moveNext = Member(runtime, root.get(), "MoveNext", {}, "System.Boolean");
-    const auto* current = Member(runtime, root.get(), "get_Current", {},
-        std::string("System.Collections.Generic.KeyValuePair<System.Int32,") + rowType + '>');
-    if (!moveNext || !current) return false;
-    std::uint32_t rows = 0;
-    for (std::uint32_t guard = 0; guard < 100000; ++guard) {
-        bool more{};
-        if (!StructValue(runtime, moveNext, root.get(), more) || !more) break;
-        Object* pair{};
-        if (!StructInvoke(runtime, current, root.get(), pair) || !pair) break;
-        // The value lives on the key-value pair itself.
-        Root pairRoot(runtime, pair);
-        const auto* value = Member(runtime, pairRoot.get(), "get_Value", {}, rowType);
-        if (!value) break;
-        Object* row{};
-        if (!StructInvoke(runtime, value, pairRoot.get(), row) || !row) break;
-        ++rows;
-        if (!visit(row)) break;
-    }
-    return rows > 0;
 }
 
 // The exploration table of the game.
@@ -5243,6 +5355,14 @@ void ReadTracedTargets(const Runtime& runtime, Context& c) {
     }
 }
 
+// The map a traced target stands in, or zero when it does not say one of the
+// maps the plugin knows.
+std::int32_t TracedMap(const TracedTarget& target) {
+    const bool mark = target.source && std::string_view(target.source) == "mark";
+    const auto map = mark ? target.worldMapId : target.sceneId;
+    return std::find(std::begin(kWorldIds), std::end(kWorldIds), map) != std::end(kWorldIds) ? map : 0;
+}
+
 // The name of the place a traced target came from.
 //
 // The game keeps its targets under names of its own, and those names are not
@@ -5360,202 +5480,309 @@ void Publish(Context& c) {
 // The transfer to another map
 // ---------------------------------------------------------------------------
 
-// Every method of the game with the given name and the given number of
-// arguments.
-//
-// The game has more than one method with the same name in more than one
-// class, and the one that is found first is not always the one that works.
-// So all of them are kept, and they are tried one after another.
-std::vector<const Method*> Methods(const Runtime& runtime, Class* cls, const char* name, int argc) {
-    std::vector<const Method*> found;
+void Say(Context& c, std::uint32_t level, const std::string& text) {
+    if (!c.core || !c.core->log) return;
+    const std::string detail = "MapMarkers: " + text;
+    c.core->log(c.core->user, level, StringView(detail));
+}
+
+Object* TopPage(const Runtime& runtime, std::int32_t group);
+
+// The big map the game shows at the moment, or nothing.
+Object* ShownBigMap(const Runtime& runtime) {
     const auto& api = runtime.Functions();
-    for (auto* current = cls; current; current = api.il2cpp_class_get_parent(current)) {
-        void* iterator = nullptr;
-        while (const auto* method = api.il2cpp_class_get_methods(current, &iterator)) {
-            const auto* candidate = api.il2cpp_method_get_name(method);
-            if (!candidate || std::strcmp(candidate, name) != 0) continue;
-            if (api.il2cpp_method_get_param_count(method) != static_cast<std::uint32_t>(argc))
-                continue;
-            found.push_back(method);
+    for (std::int32_t group = 0; group < 4; ++group) {
+        Object* page = TopPage(runtime, group);
+        if (page && runtime.TypeName(api.il2cpp_class_get_type(api.il2cpp_object_get_class(page))) ==
+                "Lens.Gameplay.UI.PageBigMap") return page;
+    }
+    return nullptr;
+}
+
+// The node of the big map that stands for the marker.
+//
+// The nodes of the scan are the nodes of the table, and the big map works
+// with the nodes it has loaded, so the node is asked for again here.
+Object* BigMapNode(const Runtime& runtime, Context& c, const Marker& marker) {
+    Root manager(runtime, MapManager(runtime, c));
+    Object* dictionary{};
+    std::int32_t map = marker.mapId;
+    bool loaded = true;
+    void* arguments[]{&map, &loaded};
+    if (!Invoke(runtime, Member(runtime, manager.get(), "GetMapNodeDic",
+            {"System.Int32", "System.Boolean"}), manager.get(), arguments, dictionary) || !dictionary)
+        return nullptr;
+    Root dictionaryRoot(runtime, dictionary);
+    constexpr const char* kList = "System.Collections.Generic.List<Lens.Gameplay.UI.MapNodeBase>";
+    const auto* byKind = Member(runtime, dictionaryRoot.get(), "get_Item",
+        {"Azur.Gameplay.MapManager.mapSievingType"}, kList);
+    if (!byKind) byKind = Member(runtime, dictionaryRoot.get(), "get_Item", {"System.Int32"}, kList);
+    if (!byKind) return nullptr;
+    for (std::int32_t kind = kSievingFirst; kind <= kSievingLast; ++kind) {
+        Object* list{};
+        void* key[]{&kind};
+        if (!Invoke(runtime, byKind, dictionaryRoot.get(), key, list) || !list) continue;
+        Root listRoot(runtime, list);
+        std::int32_t count{};
+        if (!Value(runtime, Member(runtime, listRoot.get(), "get_Count", {}, "System.Int32"),
+                listRoot.get(), nullptr, count)) continue;
+        const auto* item = Member(runtime, listRoot.get(), "get_Item", {"System.Int32"},
+            "Lens.Gameplay.UI.MapNodeBase");
+        for (std::int32_t index = 0; index < count; ++index) {
+            Object* node{};
+            void* at[]{&index};
+            if (!Invoke(runtime, item, listRoot.get(), at, node) || !node) continue;
+            std::int32_t id{}, type{};
+            ReadInt(runtime, node, "id", id);
+            ReadInt(runtime, node, "type", type);
+            if (id == marker.id && type == marker.type) return node;
         }
     }
-    return found;
+    return nullptr;
+}
+
+// One step of the way of the big map to a marker. What the game says against
+// it is told, so that a step that fails is not silent.
+bool BigMapStep(const Runtime& runtime, Context& c, Object* page, const char* name,
+    std::initializer_list<const char*> parameters, void** arguments) {
+    const auto* method = Member(runtime, page, name, parameters, "System.Void");
+    if (!method) {
+        Say(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, std::string("the step ") + name + " is not there");
+        return false;
+    }
+    Object* ignored{};
+    Object* exception{};
+    if (runtime.Invoke(method, page, arguments, &ignored, &exception)) return true;
+    std::string why = "a fault in the game";
+    if (exception) {
+        const auto& api = runtime.Functions();
+        Root root(runtime, exception);
+        why = runtime.TypeName(api.il2cpp_class_get_type(api.il2cpp_object_get_class(root.get())));
+        for (const auto* getter : {"get_Message", "get_StackTrace"}) {
+            Object* text{};
+            if (!Invoke(runtime, Member(runtime, root.get(), getter, {}, "System.String"),
+                    root.get(), nullptr, text) || !text) continue;
+            if (const auto value = runtime.ReadString(text)) why += " | " + value->substr(0, 400);
+        }
+    }
+    Say(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, std::string("the step ") + name + " was refused: " + why);
+    return false;
 }
 
 // The game takes the player to a marker that stands in another map.
 //
-// The big map of the game knows the way to every node, and the game asks the
-// player before it sends the request to the server. The question is answered
-// here, so the player is taken there without a question.
-bool TransferToOtherMap(const Runtime& runtime, Context& c, const Marker& marker) {
-    // The objects are taken back from their handles here, on the game thread,
-    // because the pointer of a scan that is over is not a thing to trust.
-    const auto& api = runtime.Functions();
-    Object* page = Target(runtime, c.pageBigMapLiveHandle_);
-    if (!page) page = Target(runtime, c.pageBigMapHandle_);
-    Object* node = marker.nodeHandle ? api.il2cpp_gchandle_get_target(marker.nodeHandle) : nullptr;
-    if (!page || !node) {
-        if (c.core && c.core->log) {
-            const std::string detail = "MapMarkers: the big map of the game is not there, the page is " +
-                std::string(page ? "there" : "missing") + " and the node is " +
-                std::string(node ? "there" : "missing");
-            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-        }
+// The big map of the game knows the way to its nodes, so it is asked when it
+// is shown and holds the node. It asks the player before it sends the request
+// to the server, and that question is answered by the wait. Says whether the
+// big map was asked.
+bool AskTheBigMap(const Runtime& runtime, Context& c, const Marker& marker) {
+    Root page(runtime, ShownBigMap(runtime));
+    if (!page.get()) {
+        Say(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "the big map is not shown, the game loads the map itself");
         return false;
     }
-    auto* pageClass = api.il2cpp_object_get_class(page);
-    // The node is chosen, so the page of the game knows the way to it.
-    const auto setNodes = Methods(runtime, pageClass, "SetCurStaticNode", 2);
-    const auto showDetails = Methods(runtime, pageClass, "ShowNodeDetail", 1);
-    const auto triggers = Methods(runtime, pageClass, "TriggerMapNode", 1);
-    const auto teleports = Methods(runtime, pageClass, "TeleportNodeLogic", 0);
-    if (setNodes.empty() || showDetails.empty() || triggers.empty() || teleports.empty()) {
-        if (c.core && c.core->log) {
-            const std::string detail = "MapMarkers: the way of the game to the marker is not there";
-            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-        }
+    Root node(runtime, BigMapNode(runtime, c, marker));
+    if (!node.get()) {
+        Say(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO,
+            "the big map does not hold the marker, the game loads the map itself");
         return false;
     }
-    void* nodeArgs[]{&node};
-    std::uint8_t no = 0;
-    void* nodeArgs2[]{&node, &no};
-    Object* result{};
-    // A step is done when one of its candidates works.
-    const auto step = [&](const char* name, const std::vector<const Method*>& candidates,
-                          void** arguments, bool optional) {
-        for (const auto* method : candidates) {
-            result = nullptr;
-            Object* exception{};
-            if (runtime.Invoke(method, page, arguments, &result, &exception)) {
-                if (c.core && c.core->log) {
-                    const std::string detail = std::string("MapMarkers: the step ") + name + " was done";
-                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(detail));
-                }
-                return true;
-            }
-            if (exception && c.core && c.core->log) {
-                const auto& api = runtime.Functions();
-                const std::string detail = std::string("MapMarkers: the step ") + name +
-                    " was refused by " +
-                    runtime.TypeName(api.il2cpp_class_get_type(api.il2cpp_object_get_class(exception)));
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(detail));
-            }
-        }
-        if (c.core && c.core->log) {
-            const std::string detail = std::string("MapMarkers: the step ") + name + " was refused";
-            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-        }
-        return optional;
-    };
-    if (!step("SetCurStaticNode", setNodes, nodeArgs2, false)) return false;
+    // An object is handed to the game as it is: only a value is handed over by
+    // its address.
+    constexpr const char* kNode = "Lens.Gameplay.UI.MapNodeBase";
+    bool skipPan = false;
+    void* select[]{node.get(), &skipPan};
+    void* one[]{node.get()};
+    if (!BigMapStep(runtime, c, page.get(), "SetCurStaticNode", {kNode, "System.Boolean"}, select)) return false;
     // The detail of the node is a window of the game, and the window is not
     // needed to take the player there.
-    step("ShowNodeDetail", showDetails, nodeArgs, true);
-    if (!step("TriggerMapNode", triggers, nodeArgs, false)) return false;
-    const bool yes = step("TeleportNodeLogic", teleports, nullptr, false);
-    if (c.core && c.core->log) {
-        const std::string detail = std::string("MapMarkers: the game was asked to take the player to the ") +
-            (marker.name.empty() ? "marker" : marker.name) + " in the map " + std::to_string(marker.mapId);
-        c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
-    }
-    return yes;
+    BigMapStep(runtime, c, page.get(), "ShowNodeDetail", {kNode}, one);
+    // A step that fails may have asked the question already, so the question
+    // is waited for either way.
+    if (BigMapStep(runtime, c, page.get(), "TriggerMapNode", {kNode}, one) &&
+        BigMapStep(runtime, c, page.get(), "TeleportNodeLogic", {}, nullptr))
+        Say(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "the big map was asked to take the player to the map " +
+            std::to_string(marker.mapId));
+    return true;
 }
 
-// The pages of the game that have a button of confirmation.
-//
-// The dump names every class that declares OnClick_Confirm with no
-// argument, and every one of them is a page of the game except the module
-// of the common tip, which is not a page and is not among the pages the
-// manager of the game lists. The dump does not say which page the game
-// shows before it sends the request of a transfer to the server. The big
-// map hands the words of that question to a common tip, so the common tip
-// is the first one here, but that is a reading of the names and not a thing
-// seen in the game.
-//
-// The list holds every page with the button on purpose: the plugin answered
-// the first page with the button before, and a page that is left out here is
-// a question the transfer stops at. Which page it really is has to be seen
-// in the game before the list is made shorter. The log says the page that was
-// answered.
-constexpr const char* kConfirmPages[][2] = {
-    {"Lens.Gameplay.UI", "PageCommonTip"},
-    {"Lens.Gameplay.UI", "PageCommonTipCost"},
-    {"Lens.Gameplay.UI", "PagePreUnlockConfirm"},
-    {"Lens.Gameplay.UI", "PageHomeCollectionTypeSelect"},
-    {"Lens.Gameplay.UI", "PageHeroTalentAutoFill"},
-    {"Lens.Gameplay.UI", "PageMultiTeamHubNestCoopSortFilter"},
-    {"Lens.Gameplay.UI", "PageDieDieLePauseTip"},
-    {"Lens.Gameplay.UI", "PageRandomChestReward"},
-    {"Lens.Gameplay.UI.PetDuelArena", "pagePetDuelExit"},
-    {"Azur.Gameplay.UI", "PageNestTeamSetting"},
-};
+// A field of an object that holds another object, when the field has the type
+// that is expected of it.
+Object* ReadReference(const Runtime& runtime, Object* object, const char* name, std::string_view type) {
+    if (!object) return nullptr;
+    const auto& api = runtime.Functions();
+    auto* field = runtime.FindField(api.il2cpp_object_get_class(object), name);
+    if (!field || (api.il2cpp_field_get_flags(field) & 0x10u)) return nullptr;
+    if (runtime.TypeName(api.il2cpp_field_get_type(field)) != type) return nullptr;
+    Object* result{};
+    api.il2cpp_field_get_value(object, field, &result);
+    return result;
+}
 
-// Whether a page is one of the pages that have a button of confirmation.
-//
-// A page that is derived from one of them has the button too.
-bool IsConfirmPage(const Runtime& runtime, Class* pageClass) {
-    if (!pageClass) return false;
-    for (const auto& candidate : kConfirmPages) {
-        auto* klass = runtime.FindClassAnyImage(candidate[0], candidate[1]);
-        if (klass && runtime.Functions().il2cpp_class_is_assignable_from(klass, pageClass)) return true;
-    }
-    return false;
+// The page the game shows on top of a group of pages.
+Object* TopPage(const Runtime& runtime, std::int32_t group) {
+    Object* page{};
+    void* arguments[]{&group};
+    Invoke(runtime, Static(runtime, runtime.FindClassAnyImage("Azur.Gameplay.UI", "UIManager"),
+        "GetShowedTopPage", {"Azur.Gameplay.EUIGroup"}, "Azur.Gameplay.UI.Page"), nullptr, arguments, page);
+    return page;
 }
 
 // The question of the game is answered.
 //
-// The game asks the player before it sends the request to the server. The
-// question is a page of the game, and its button of confirmation is pressed
-// here. Only a page of the list above is asked, so a question of another
-// kind is not answered for the player.
+// The game asks the player before it sends the request to the server. Only a
+// common tip that the big map itself opened is answered here: the callback of
+// its button has to belong to the big map. Any other question, the cost of a
+// purchase for one, is left for the player.
 bool AnswerTheQuestion(const Runtime& runtime, Context& c) {
-    auto* managerClass = runtime.FindClassAnyImage("Azur.Gameplay.UI", "UIManager");
-    if (!managerClass) return false;
-    const auto* getAll = runtime.FindMethod(managerClass, "GetAllPages", 1);
-    if (!getAll) return false;
+    constexpr const char* kTip = "Lens.Gameplay.UI.PageCommonTip";
+    constexpr const char* kBigMap = "Lens.Gameplay.UI.PageBigMap";
     const auto& api = runtime.Functions();
-    // The game keeps its pages in groups.
-    for (std::int32_t group = 0; group < 2; ++group) {
-        auto value = group;
-        void* arguments[]{&value};
-        Object* list{};
-        if (!Invoke(runtime, getAll, nullptr, arguments, list) || !list) continue;
-        // The list is read through its two fields, as the game itself keeps
-        // it. Both are asked for the kind they are: the count is a number,
-        // and the items are an array of the pages of the game. The elements
-        // are taken through the reader that checks the length of the array.
-        std::int32_t size{};
-        Object* items{};
-        auto* listClass = api.il2cpp_object_get_class(list);
-        if (auto* field = runtime.FindField(listClass, "_size")) {
-            if (runtime.TypeName(api.il2cpp_field_get_type(field)) == "System.Int32")
-                api.il2cpp_field_get_value(list, field, &size);
+    const auto nameOf = [&](Object* object) {
+        return runtime.TypeName(api.il2cpp_class_get_type(api.il2cpp_object_get_class(object)));
+    };
+    const auto say = [&](const std::string& text) {
+        if (c.core && c.core->log)
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(text));
+    };
+    std::string seen;
+    for (std::int32_t group = 0; group < 4; ++group) {
+        Root page(runtime, TopPage(runtime, group));
+        if (!page.get()) continue;
+        const auto name = nameOf(page.get());
+        seen += " " + name;
+        if (name != kTip) continue;
+        Object* options{};
+        if (!Invoke(runtime, Member(runtime, page.get(), "get_options", {}, "Azur.Gameplay.UI.UIOptions"),
+                page.get(), nullptr, options) || !options) {
+            seen += "(no options)";
+            continue;
         }
-        if (auto* field = runtime.FindField(listClass, "_items")) {
-            const auto type = runtime.TypeName(api.il2cpp_field_get_type(field));
-            if (type.size() > 2 && type.compare(type.size() - 2, 2, "[]") == 0 &&
-                type.compare(0, type.size() - 2, "Azur.Gameplay.UI.Page") == 0)
-                api.il2cpp_field_get_value(list, field, &items);
+        Root optionsRoot(runtime, options);
+        Root callback(runtime, ReadReference(runtime, optionsRoot.get(), "confirmCallback", "System.Action"));
+        Object* target{};
+        if (!Invoke(runtime, Member(runtime, callback.get(), "get_Target", {}, "System.Object"),
+                callback.get(), nullptr, target) || !target) {
+            seen += "(no owner)";
+            continue;
         }
-        if (!items || size <= 0) continue;
-        for (std::int32_t index = 0; index < size; ++index) {
-            Object* page{};
-            if (!runtime.ArrayReferenceAt(items, static_cast<std::uint32_t>(index), &page) || !page) continue;
-            auto* pageClass = api.il2cpp_object_get_class(page);
-            if (!IsConfirmPage(runtime, pageClass)) continue;
-            const auto* confirm = runtime.FindMethod(pageClass, "OnClick_Confirm", 0);
-            if (!confirm) continue;
-            Object* result{};
-            if (!Invoke(runtime, confirm, page, nullptr, result)) continue;
-            if (c.core && c.core->log) {
-                const auto name = runtime.TypeName(api.il2cpp_class_get_type(pageClass));
-                const std::string detail = "MapMarkers: the question of the game was answered on the page " + name;
-                c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
-            }
-            return true;
+        Root targetRoot(runtime, target);
+        const auto owner = nameOf(targetRoot.get());
+        if (owner != kBigMap && !ReadReference(runtime, targetRoot.get(), "<>4__this", kBigMap)) {
+            seen += "(asked by " + owner + ")";
+            continue;
         }
+        Object* ignored{};
+        if (!Invoke(runtime, Member(runtime, page.get(), "OnClick_Confirm", {}, "System.Void"),
+                page.get(), nullptr, ignored)) {
+            seen += "(the button was refused)";
+            continue;
+        }
+        say("MapMarkers: the question of the big map was answered, it was asked by " + owner);
+        return true;
+    }
+    // The pages are said once, and again when they change: this runs at every
+    // frame of the wait.
+    if (seen != c.crossMapPages_) {
+        c.crossMapPages_ = seen;
+        say("MapMarkers: no question of the big map is there to answer, the pages on top are" +
+            (seen.empty() ? std::string(" none") : seen));
     }
     return false;
+}
+
+// How long the question of the big map is waited for, and how long the map is
+// waited for after it was answered.
+constexpr double kQuestionWait = 3.0;
+constexpr double kAnsweredWait = 15.0;
+// How long the whole way may take.
+constexpr double kCrossMapWait = 60.0;
+
+double Clock() { return static_cast<double>(GetTickCount64()) / 1000.0; }
+
+// Whether the scene of the map can hold the player.
+bool SceneReady(const Runtime& runtime) {
+    if (!WorldReady(runtime)) return false;
+    Root map(runtime, MapService(runtime));
+    const auto* prepared = Member(runtime, map.get(), "get_IsScenePrepared", {}, "System.Boolean");
+    bool ready{};
+    return map.get() && (!prepared ||
+        (Value(runtime, prepared, map.get(), nullptr, ready) && ready));
+}
+
+void BeginCrossMap(const Runtime& runtime, Context& c) {
+    c.crossMapPages_.clear();
+    c.crossMapMove_ = false;
+    c.crossMove_ = {};
+    c.crossMove_.map = c.manualMap.load();
+    c.crossMove_.position = c.manualPosition.load();
+    c.crossMove_.started = Clock();
+    const auto id = c.crossMapTarget.load();
+    for (const auto& entry : c.markers_) {
+        if (entry.uid != id || entry.mapId != c.crossMove_.map) continue;
+        c.crossMove_.asked = AskTheBigMap(runtime, c, entry);
+        break;
+    }
+}
+
+// One step of the way to a marker of another map. The big map is given a
+// moment, then the game is asked to load the map on its own, and the player is
+// put at the marker when the map is there.
+void TickCrossMap(const Runtime& runtime, Context& c) {
+    auto& move = c.crossMove_;
+    const auto now = Clock();
+    const auto stop = [&](std::uint32_t level, const std::string& text) {
+        c.crossMapBusy.store(false);
+        c.crossMapMove_ = false;
+        Say(c, level, text);
+    };
+    if (now - move.started > kCrossMapWait) {
+        stop(CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "the player did not arrive in the map " +
+            std::to_string(move.map) + " in time");
+        return;
+    }
+    const auto world = CurrentWorldId(runtime);
+    if (world != move.map) {
+        move.readyAt = 0.0;
+        if (world <= 0 || move.worldAsked) return;
+        if (move.asked && move.answeredAt == 0.0 && now - move.started < kQuestionWait) {
+            if (AnswerTheQuestion(runtime, c)) move.answeredAt = now;
+            return;
+        }
+        if (move.answeredAt != 0.0 && now - move.answeredAt < kAnsweredWait) return;
+        move.worldAsked = true;
+        if (!SwitchMap(runtime, move.map)) {
+            stop(CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "the game refused to load the map " +
+                std::to_string(move.map));
+            return;
+        }
+        Say(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "the game is asked to load the map " + std::to_string(move.map));
+        return;
+    }
+    if (!SceneReady(runtime)) {
+        move.readyAt = 0.0;
+        return;
+    }
+    if (move.readyAt == 0.0) move.readyAt = now;
+    if (now - move.readyAt < 1.0) return;
+    if (move.moves > 0) {
+        if (now - move.movedAt < 2.0) return;
+        const Vector3 place{static_cast<float>(move.position[0]), static_cast<float>(move.position[1]),
+            static_cast<float>(move.position[2])};
+        if (PlayerAt(c, place)) {
+            stop(CABBIRD_CORE_LOG_LEVEL_V1_INFO, "the player is at the marker of the map " +
+                std::to_string(move.map));
+            return;
+        }
+        if (move.moves >= 3) {
+            stop(CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "the player is in the map " + std::to_string(move.map) +
+                " and did not come to the marker");
+            return;
+        }
+    }
+    ++move.moves;
+    move.movedAt = now;
+    c.crossMapMove_ = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -5566,100 +5793,139 @@ Walk Scan(const Runtime& runtime, Context& c) {
     Object* manager = MapManager(runtime, c);
     if (!manager) {
         // The game is not in the world yet.  This is not a fault: the plugin
-        // reads the map again a moment later.
+        // reads the map again a moment later. The cursors are given back, so
+        // the next try starts from the beginning.
         c.detail_ = "the game is not in the world yet";
+        ResetScanState(runtime, c);
         return Walk::Retry;
     }
-    const auto mapIds = MapIds(runtime, c, manager);
-    // The map the player is standing in.  The world of the game keeps it
-    // through the middle of the world, and that is the one that knows.
-    {
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Idle)) {
+        c.scanMapIds_ = MapIds(runtime, c, manager);
+        c.scanMapIndex_ = 0;
         const auto worldId = CurrentWorldId(runtime);
         if (worldId > 0) c.worldId_.store(worldId);
+        c.markers_.clear();
+        const auto& api = runtime.Functions();
+        for (const auto handle : c.nodeHandles_) api.il2cpp_gchandle_free(handle);
+        c.nodeHandles_.clear();
+        c.kinds_.clear();
+        c.scanSeenNodes_.clear();
+        c.nodeCursorKind_ = kSievingFirst;
+        c.nodeCursorIndex_ = 0;
+        c.mapNodeReadFailed_ = false;
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Nodes);
+        c.detail_ = "reading map markers";
+        return Walk::Progress;
     }
-    c.markers_.clear();
-    // The nodes of the scan before are not used any more, so their handles
-    // are given back before the new ones are made.
-    const auto& api = runtime.Functions();
-    for (const auto handle : c.nodeHandles_) api.il2cpp_gchandle_free(handle);
-    c.nodeHandles_.clear();
-    c.kinds_.clear();
-    c.broken_.clear();
-    try {
-        ReadNodesGuarded(runtime, c, manager, mapIds);
-    } catch (...) {
-        // The game threw: the nodes are not ready.
-        c.broken_.push_back("GetMapNodeDic");
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Nodes)) {
+        if (c.scanMapIndex_ < c.scanMapIds_.size()) {
+            const std::int32_t mapId = c.scanMapIds_[c.scanMapIndex_];
+            c.mapNodeReadFailed_ = false;
+            // One frame reads a bounded number of nodes; the map is left when
+            // its walk says every node was read.
+            if (!ReadNodesGuarded(runtime, c, manager, mapId, c.scanSeenNodes_)) {
+                c.detail_ = "reading map markers";
+                return Walk::Progress;
+            }
+            if (c.mapNodeReadFailed_) {
+                char message[192]{};
+                std::snprintf(message, sizeof(message),
+                    "MapMarkers: a fault in the game's memory while the map was read: %s", c.step_);
+                if (c.core && c.core->log)
+                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(message));
+            }
+            ++c.scanMapIndex_;
+            c.detail_ = "reading map markers";
+            return Walk::Progress;
+        }
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Viewpoints);
+        c.detail_ = "reading viewpoints";
+        return Walk::Progress;
     }
-    // The viewpoints of the map, which are not nodes of the big map.
-    ReadViewpoints(runtime, c);
-    // A look at the groups of the places the eggs can appear at.
-    ReadEggGroups(runtime, c);
-    // The chests of the map, which are objects of the world and not nodes of
-    // the big map either.
-    ReadChests(runtime, c);
-    // The same node can be returned by both modes of the manager, so the
-    // markers are kept once, by their own id.  The game gives the same id to
-    // the markers of two different maps, so the scene is a part of it.
-    std::set<std::tuple<std::int32_t, std::int32_t, std::int32_t>> seen;
-    {
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Viewpoints)) {
+        ReadViewpoints(runtime, c);
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::EggGroups);
+        c.detail_ = "reading egg groups";
+        return Walk::Progress;
+    }
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::EggGroups)) {
+        c.allEggPlaces_.clear();
+        ReadEggGroups(runtime, c);
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Chests);
+        c.detail_ = "reading chests";
+        return Walk::Progress;
+    }
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Chests)) {
+        ReadChests(runtime, c);
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Progress);
+        c.detail_ = "reading progress";
+        return Walk::Progress;
+    }
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Progress)) {
+        // The markers of the game are read under more than one kind, and the
+        // same marker is kept once. This pass is cheap: it walks the list in
+        // memory and asks the game nothing.
+        std::set<std::tuple<std::int32_t, std::int32_t, std::int32_t>> seen;
         std::vector<Marker> unique;
         unique.reserve(c.markers_.size());
         for (auto& marker : c.markers_) {
-            if (!seen.insert(std::make_tuple(marker.kind, marker.sceneId, marker.id)).second) continue;
-            unique.push_back(std::move(marker));
+            if (!seen.emplace(marker.kind, marker.sceneId, marker.id).second) continue;
             ++c.kinds_[marker.kind].count;
+            unique.push_back(std::move(marker));
         }
         c.markers_ = std::move(unique);
-    // The areas the markers stand in.
-    AssignAreas(c);
-    // Which goals are finished.
-    MarkFinished(c);
-    // The progress of the account.
-    ReadProgress(runtime, c);
-    // Every place where an egg of the game can appear, of every map.
-    std::vector<Egg> allEggPlaces_;
-    // The plays the account has finished.  A challenge of the map is a play,
-    // so the challenges that are done are the ones the store knows.
-    ReadFinishedPlayables(runtime, c);
-    for (auto& marker : c.markers_) {
-        if (!marker.expandId) continue;
-        if (!c.finishedPlays_.count(static_cast<std::uint32_t>(marker.expandId))) continue;
-        marker.complete = true;
-        marker.hasProgress = true;
-    }
-    // The world knows which goals of the map are finished.  The game answers
-    // this for every object of the world, and the answer is what the game
-    // itself shows on the map.
-    {
-        auto* map = MapService(runtime);
-        if (map) {
-            for (auto& marker : c.markers_) {
-                if (marker.complete) continue;
-                const auto done = [&](std::int32_t id) {
-                    if (!id) return false;
-                    if (ObjectComplete(runtime, map, id)) return true;
-                    bool complete{};
-                    bool active{};
-                    return ServerState(runtime, map, id, complete, active) && complete;
-                };
-                if (done(marker.id) || (marker.worldMapId != marker.id && done(marker.worldMapId))) {
-                    marker.complete = true;
-                    marker.hasProgress = true;
-                }
+        AssignAreas(c);
+        MarkFinished(c);
+        ReadProgress(runtime, c);
+        ReadFinishedPlayables(runtime, c);
+        for (auto& marker : c.markers_) {
+            if (marker.expandId && c.finishedPlays_.count(static_cast<std::uint32_t>(marker.expandId))) {
+                marker.complete = true;
+                marker.hasProgress = true;
             }
         }
+        c.scanCompleteIndex_ = 0;
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Done);
+        c.detail_ = "asking the world which goals are done";
+        return Walk::Progress;
     }
-    }
-    // The kibo eggs of the world.
-    ReadEggs(runtime, c);
-    if (c.core && c.core->log) {
-        std::string detail = "MapMarkers: read " + std::to_string(c.markers_.size()) + " markers";
-        if (!c.broken_.empty()) {
-            detail += "; not ready: ";
-            for (const auto* name : c.broken_) detail += std::string(name) + " ";
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Done)) {
+        // The world knows which goals of the map are finished. The game is
+        // asked about every marker, so the walk is given a budget per frame.
+        auto* map = MapService(runtime);
+        std::int32_t budget = kMarkerBudget;
+        for (; c.scanCompleteIndex_ < c.markers_.size() && budget > 0;
+             ++c.scanCompleteIndex_, --budget) {
+            auto& marker = c.markers_[c.scanCompleteIndex_];
+            if (marker.complete || !map) continue;
+            const auto done = [&](std::int32_t id) {
+                if (!id) return false;
+                if (ObjectComplete(runtime, map, id)) return true;
+                bool complete{}, active{};
+                return ServerState(runtime, map, id, complete, active) && complete;
+            };
+            if (done(marker.id) || (marker.worldMapId != marker.id && done(marker.worldMapId))) {
+                marker.complete = true;
+                marker.hasProgress = true;
+            }
         }
-        c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(detail));
+        if (c.scanCompleteIndex_ < c.markers_.size()) return Walk::Progress;
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Eggs);
+        c.detail_ = "reading eggs";
+        return Walk::Progress;
+    }
+    if (c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Eggs)) {
+        ReadEggs(runtime, c);
+        c.scanStage_ = static_cast<std::uint32_t>(ScanStage::Idle);
+        c.scanMapIndex_ = 0;
+        c.scanMapIds_.clear();
+        c.scanSeenNodes_.clear();
+        c.scanCompleteIndex_ = 0;
+        c.detail_.clear();
+        if (c.core && c.core->log) {
+            const std::string detail = "MapMarkers: read " + std::to_string(c.markers_.size()) + " markers";
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_TRACE, StringView(detail));
+        }
     }
     return Walk::Progress;
 }
@@ -5689,6 +5955,10 @@ CabbirdStatusV1 CABBIRD_CALL ResetReplyEntry(void* raw, const CabbirdIl2CppApiV2
 CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
+        c.pickupRunActive.store(false);
+        c.pickupRunRequested.store(false);
+        c.pickupStep_ = PickupStep::Idle;
+        c.pickupButtonOpened_ = false;
         if (!c.il2cppV2 || !c.il2cppV2->with_runtime_v2) return Ok();
         const auto cleared = c.il2cppV2->with_runtime_v2(c.il2cppV2->user, ResetReplyEntry, &c);
         if (!Succeeded(cleared) && c.core && c.core->log) {
@@ -5719,11 +5989,13 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** out) {
             CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_VERSION).get();
         {
             const char* missing = nullptr;
-            if (!c->ui || !c->ui->text || !c->ui->button_enabled || !c->ui->begin_table ||
-                !c->ui->table_next_row || !c->ui->table_next_column || !c->ui->end_table) missing = "ui";
+            if (!c->ui || !c->ui->text || !c->ui->button_enabled || !c->ui->checkbox ||
+                !c->ui->same_line || !c->ui->begin_table || !c->ui->table_next_row ||
+                !c->ui->table_next_column || !c->ui->end_table) missing = "ui";
             else if (!c->windows || !c->windows->register_window || !c->windows->release_window ||
                 !c->windows->state || !c->windows->begin || !c->windows->end) missing = "windows";
-            else if (!c->config || !c->config->register_schema || !c->config->read) missing = "config";
+            else if (!c->config || !c->config->register_schema || !c->config->read ||
+                !c->config->write_atomic) missing = "config";
             else if (!c->il2cpp || !c->il2cpp->with_runtime || !c->il2cpp->release_handles) missing = "il2cpp-v1";
             else if (!c->il2cppV2 || !c->il2cppV2->with_runtime_v2) missing = "il2cpp-v2";
             else if (!c->player || !c->player->snapshot) missing = "player";
@@ -5786,6 +6058,7 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
         // that the game is given back what was put there when the plugin stops.
         const auto cleanup = c.lifecycle->register_stop_cleanup(c.lifecycle->user, Cleanup, &c, &c.cleanup);
         if (!Succeeded(cleanup)) return cleanup;
+        ResetScanCursors(c);
         c.phase_ = Phase::Binding;
         c.command.store(static_cast<std::int32_t>(Command::Scan));
         return Ok();
@@ -5807,9 +6080,18 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.pickupRunTotal.store(0);
         c.pickupQueue_.clear();
         c.pickupStep_ = PickupStep::Idle;
+        ResetScanCursors(c);
+        // Cleanup normally resets the inbox in Game domain. Release is the
+        // lifecycle fallback after callbacks have drained; report a failed
+        // release instead of silently retaining managed handles.
+        const bool replyReleased = c.pickupReply.Release(c.il2cppV2);
+        if (!replyReleased && c.core && c.core->log) {
+            const std::string detail = "MapMarkers stop: pickup reply handles could not be released";
+            c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
+        }
+        c.pickupReplyObjectId = 0;
         c.crossMapBusy.store(false);
         c.crossMapRequested.store(false);
-        c.placeTeleportWaiting_ = false;
         // The handles of the nodes and of the pages are given back here, after
         // the callbacks have drained. They are the only things of this plugin
         // that can outlive its generation, so a refused release is a failure.
@@ -5889,35 +6171,18 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                     c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
                 }
             } else {
-                c.phase_ = Phase::Ready;
+                c.phase_ = c.scanStage_ == static_cast<std::uint32_t>(ScanStage::Idle)
+                    ? Phase::Ready : Phase::Scanning;
             }
-            Publish(c);
+            // The markers are only given to the window once the whole scan is
+            // done: a half-read map would show markers that are not there and
+            // the eggs of the scan before.
+            if (c.phase_ != Phase::Scanning) Publish(c);
             }
         }
         // A marker of another map. The game takes the player there.
-        if (c.crossMapRequested.exchange(false)) {
-            const auto id = c.crossMapTarget.load();
-            const Marker* marker{};
-            for (const auto& entry : c.markers_) {
-                if (entry.uid != id) continue;
-                marker = &entry;
-                break;
-            }
-            if (!marker) {
-                if (c.core && c.core->log) {
-                    const std::string detail = "MapMarkers: the marker " + std::to_string(id) + " is not there";
-                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-                }
-            } else {
-                TransferToOtherMap(runtime, c, *marker);
-            }
-        }
-        // The question of the game is answered while the game waits for it.
-        if (c.crossMapBusy.load()) {
-            if (AnswerTheQuestion(runtime, c)) {
-                c.crossMapBusy.store(false);
-            }
-        }
+        if (c.crossMapRequested.exchange(false)) BeginCrossMap(runtime, c);
+        if (c.crossMapBusy.load()) TickCrossMap(runtime, c);
         // The traced targets are read again, on their own.
         if (c.tracedRequested.exchange(false)) {
             ReadTracedTargets(runtime, c);
@@ -5956,9 +6221,10 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                         ++done;
                         continue;
                     }
-                    // One chest of the marker was asked for.
-                    if (!c.pickupRunAll.load() && chest.objectId != c.pickupRunSingle.load() &&
-                        chest.id != c.pickupRunSingle.load()) continue;
+                    // One chest of the marker was asked for, by the number of
+                    // its object. The number of a place is another number, and
+                    // it can be the same as the number of an object.
+                    if (!c.pickupRunAll.load() && chest.objectId != c.pickupRunSingle.load()) continue;
                     if (!maps.empty() &&
                         std::find(maps.begin(), maps.end(), chest.mapId) == maps.end()) {
                         ++unnamed;
@@ -5979,6 +6245,7 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                     item.isDaily = true;
                     c.pickupQueue_.push_back(item);
                     if (chest.pickable) ++chests; else ++places;
+                    if (!c.pickupRunAll.load()) break;
                 }
                 if (c.core && c.core->log) {
                     const std::string detail = "MapMarkers: the run of the daily chests walks " +
@@ -6000,7 +6267,7 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                 for (const auto& egg : c.eggs_) {
                     if (!egg.pickable) continue;
                     if (egg.complete) continue;
-                    if (world && egg.mapId && egg.mapId != world) continue;
+                    if (!world || !egg.mapId || egg.mapId != world) continue;
                     if (!objects.insert(egg.objectId).second) continue;
                     Pickup item;
                     item.objectId = egg.objectId;
@@ -6013,7 +6280,7 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
                 const auto wanted = c.pickupRunSingle.load();
                 for (const auto& egg : c.eggs_) {
                     if (egg.id != wanted) continue;
-                    if (!egg.pickable) continue;
+                    if (!egg.pickable || !egg.mapId || egg.mapId != CurrentWorldId(runtime)) continue;
                     Pickup item;
                     item.objectId = egg.objectId;
                     item.mapId = egg.mapId;
@@ -6050,37 +6317,6 @@ CabbirdStatusV1 CABBIRD_CALL RuntimeWork(void* raw, const CabbirdIl2CppApiV2* ap
         // begins, so that the player is not stuck behind it.
         if (!c.popupsClosed_) {
             c.popupsClosed_ = true;
-        }
-        // The place the player asked to go to by hand.  A place of another map
-        // is reached by asking the game to load that map first.
-        if (c.placeTeleportRequested.exchange(false)) {
-            const auto wanted = c.placeTeleportId.load();
-            for (const auto& egg : c.eggs_) {
-                if (egg.id != wanted) continue;
-                c.placeTeleportTarget_ = egg;
-                c.placeTeleportWaiting_ = true;
-                c.placeTeleportAsked_ = false;
-                c.placeTeleportTimer_ = static_cast<double>(GetTickCount64()) / 1000.0;
-                break;
-            }
-        }
-        if (c.placeTeleportWaiting_) {
-            const auto& target = c.placeTeleportTarget_;
-            const auto now = static_cast<double>(GetTickCount64()) / 1000.0;
-            const auto world = CurrentWorldId(runtime);
-            if (!target.mapId || !world || target.mapId == world) {
-                c.pickupTeleportPosition.store({target.position.x, target.position.y, target.position.z});
-                c.pickupTeleportRequest.store(true);
-                c.placeTeleportWaiting_ = false;
-            } else if (now - c.placeTeleportTimer_ > kPickupMapWait) {
-                // The map did not change.  The place is left for later.
-                c.placeTeleportWaiting_ = false;
-            } else if (!c.placeTeleportAsked_) {
-                // The game is asked to load the map once.  Asking again and
-                // again would make the game start one transfer after another.
-                c.placeTeleportAsked_ = true;
-                SwitchMap(runtime, target.mapId);
-            }
         }
         return Ok();
     } catch (...) {
@@ -6201,8 +6437,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                             target.hasPosition)) {
                         c.manualPosition.store({target.position[0], target.position[1],
                             target.position[2]});
-                        c.manualTarget.store(0);
-                        c.manualCrossMap.store(false);
+                        // A traced target is not a marker of the list.
+                        c.manualTarget.store(-1);
+                        c.manualMap.store(TracedMap(target));
                         c.manualRequested.store(true);
                         if (c.core && c.core->log) {
                             const std::string detail = "MapMarkers: a traced target of the map " +
@@ -6274,12 +6511,9 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                         if (c.ui->button_enabled(c.ui->user, StringView(button), 0, 0, marker.hasPosition)) {
                             c.manualTarget.store(marker.uid);
                             c.manualPosition.store({marker.position.x, marker.position.y, marker.position.z});
-                            // A marker of another map is reached by the game
-                            // itself, because the map shares one set of
-                            // coordinates and the other map is not here.
-                            const bool other = marker.mapId != 0 && c.worldId_ != 0 &&
-                                marker.mapId != c.worldId_;
-                            c.manualCrossMap.store(other);
+                            // Whether the marker stands in another map is
+                            // decided when the player is moved.
+                            c.manualMap.store(marker.mapId);
                             c.manualRequested.store(true);
                         }
                         // A chest that opens itself can also be opened by the
@@ -6350,7 +6584,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
                     c.pickupRunSingle.store(0);
                     c.pickupRunRequested.store(true);
                 }
-                if (c.pickupRunActive.load()) {
+                if (c.pickupRunActive.load() && !c.pickupRunDaily.load()) {
                     const auto stop = c.text.Text("action.stop_eggs", "Stop");
                     if (c.ui->button_enabled(c.ui->user, StringView(stop), 0, 0, true)) {
                         c.pickupRunActive.store(false);
@@ -6405,75 +6639,108 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
     } catch (...) {}
 }
 
+CabbirdStatusV1 CABBIRD_CALL WorldWork(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    try {
+        *static_cast<std::int32_t*>(raw) = CurrentWorldId(Runtime(api->v1));
+        return Ok();
+    } catch (...) {
+        return Status(CABBIRD_STATUS_V1_FAILED);
+    }
+}
+
+// Asks the game which map the player is in, or zero when the game does not say.
+//
+// The scan reads the map once, and the player can change the map after it. The
+// list is made again when the map is another one.
+std::int32_t RefreshWorld(Context& c) {
+    std::int32_t world{};
+    if (!Succeeded(c.il2cppV2->with_runtime_v2(c.il2cppV2->user, WorldWork, &world))) return 0;
+    if (world > 0 && c.worldId_.exchange(world) != world && c.phase_ == Phase::Ready) Publish(c);
+    return world;
+}
+
+// The player is moved to a place of the map the player is in. The host does it
+// on a game tick, so it is asked for outside of the game domain.
+void MovePlayer(Context& c, const std::array<double, 3>& position) {
+    std::string failure;
+    if (!c.teleport) failure = "the teleport is unavailable";
+    else if (!c.player) failure = "the player is unavailable";
+    else {
+        CabbirdUnityPlayerSnapshotV1 snapshot{sizeof(snapshot)};
+        const auto status = c.player->snapshot(c.player->user, &snapshot);
+        if (!Succeeded(status)) failure = "the player could not be read";
+        else {
+            CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
+            request.entity_id = snapshot.entity_id;
+            request.position[0] = position[0];
+            request.position[1] = position[1];
+            request.position[2] = position[2];
+            const auto moved = c.teleport->teleport(c.teleport->user, &request);
+            if (!Succeeded(moved)) failure = "the move was refused, code " + std::to_string(moved.code);
+        }
+    }
+    if (!failure.empty()) Say(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "the move failed: " + failure);
+}
+
 void CABBIRD_CALL Update(void* raw, double delta) noexcept {
     try {
         auto& c = *static_cast<Context*>(raw);
         if (c.publishRequested.exchange(false)) Publish(c);
-        // The player, and where it stands.
-        CabbirdUnityPlayerSnapshotV1 player{sizeof(player)};
-        if (c.player && c.player->snapshot) c.player->snapshot(c.player->user, &player);
         if (c.command.exchange(static_cast<std::int32_t>(Command::None)) ==
             static_cast<std::int32_t>(Command::Scan)) {
+            // A scan that is already running is cut here, not at its next
+            // stage. The replacement scan starts from clean cursors; the next
+            // Game callback releases node handles before beginning it.
+            ResetScanCursors(c);
             c.phase_ = Phase::Binding;
             c.markers_.clear();
             Publish(c);
         }
+        if (c.phase_ == Phase::Ready && (c.worldPoll_ -= std::max(0.0, delta)) <= 0.0) {
+            c.worldPoll_ = 1.0;
+            static_cast<void>(RefreshWorld(c));
+        }
         if (c.manualRequested.exchange(false)) {
             // A marker of another map is reached by the game itself, because
-            // the coordinates of the other map do not mean anything here.
-            if (c.manualCrossMap.load()) {
+            // the coordinates of the other map do not mean anything here. A
+            // traced target has no marker to reach it by, and a place is not
+            // used when the game does not say which map the player is in.
+            const auto world = RefreshWorld(c);
+            const auto map = c.manualMap.load();
+            const bool other = map > 0 && map != world;
+            // What is asked for now takes the place of what was asked before.
+            c.crossMapBusy.store(false);
+            c.crossMapMove_ = false;
+            if (other && (world <= 0 || c.manualTarget.load() < 0)) {
+                if (c.core && c.core->log) {
+                    const std::string detail = "MapMarkers: the player is not moved, the place is in the map " +
+                        std::to_string(map) + " and the player is in the map " + std::to_string(world);
+                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
+                }
+            } else if (other) {
                 c.crossMapTarget.store(c.manualTarget.load());
                 c.crossMapRequested.store(true);
                 c.crossMapBusy.store(true);
-                c.crossMapTimer = 20.0;
                 if (c.core && c.core->log) {
                     const std::string detail = "MapMarkers: the player is taken to the marker " +
                         std::to_string(c.manualTarget.load()) + " of another map";
                     c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_INFO, StringView(detail));
                 }
-                } else {
+            } else {
                 // The player is moved to the marker. The place of the marker is
                 // the place in the world, and the map shares one set of
                 // coordinates, so it is the place the player has to go to.
-                std::string failure;
-                if (!c.teleport) failure = "the teleport is unavailable";
-                else if (!c.player) failure = "the player is unavailable";
-                else {
-                    CabbirdUnityPlayerSnapshotV1 snapshot{sizeof(snapshot)};
-                    const auto status = c.player->snapshot(c.player->user, &snapshot);
-                    if (!Succeeded(status)) failure = "the player could not be read";
-                    else {
-                        const auto position = c.manualPosition.load();
-                        CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)};
-                        request.entity_id = snapshot.entity_id;
-                        request.position[0] = position[0];
-                        request.position[1] = position[1];
-                        request.position[2] = position[2];
-                        const auto moved = c.teleport->teleport(c.teleport->user, &request);
-                        if (!Succeeded(moved)) failure = "the move was refused, code " + std::to_string(moved.code);
-                    }
-                }
-                if (!failure.empty() && c.core && c.core->log) {
-                    const std::string detail = "MapMarkers: the move failed: " + failure;
-                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-                }
+                MovePlayer(c, c.manualPosition.load());
             }
         }
+        // A run of the pickups moves the player too, so it ends the way to a
+        // marker of another map.
+        if (c.pickupRunRequested.load()) c.crossMapBusy.store(false);
         // The stopped state is left by the start alone: a frame that comes
         // after the stop must not begin a scan the player did not ask for.
         // The map is read when the player asks for it with the refresh
         // button, and once when the plugin starts. The traced targets are
         // read when the player asks for them.
-        if (c.crossMapBusy.load()) {
-            c.crossMapTimer -= std::max(0.0, delta);
-            if (c.crossMapTimer <= 0.0) {
-                c.crossMapBusy.store(false);
-                if (c.core && c.core->log) {
-                    const std::string detail = "MapMarkers: the game was not asked, so nothing was answered";
-                    c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
-                }
-            }
-        }
         if (c.phase_ == Phase::Binding || c.phase_ == Phase::Scanning || c.tracedRequested.load() ||
             c.crossMapBusy.load() || c.crossMapRequested.load() ||
             c.pickupRunActive.load() || c.pickupRunRequested.load()) {
@@ -6485,8 +6752,12 @@ void CABBIRD_CALL Update(void* raw, double delta) noexcept {
                         std::to_string(status.code);
                     c.core->log(c.core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(detail));
                 }
+                // The window must not keep the state of the frame before while
+                // the game cannot be read.
+                Publish(c);
             }
         }
+        if (std::exchange(c.crossMapMove_, false)) MovePlayer(c, c.crossMove_.position);
         // The run of the eggs asked for a move.  The teleport service is a
         // write that the host applies on a game tick, so it is asked for here
         // and not in the game domain.
@@ -6516,7 +6787,7 @@ const CabbirdPluginDescriptorV1 kDescriptor = {
     cabbird::sdk::StringView("carolbicsi.map-markers"),
     cabbird::sdk::StringView("Map Markers"),
     cabbird::sdk::StringView("Cabbird"),
-    cabbird::sdk::StringView("1.0.0"),
+    cabbird::sdk::StringView("1.4.1"),
     Load,
     Start,
     Stop,

@@ -43,6 +43,9 @@ cabbird_add_plugin(HomeKiboPlanner
     MANIFEST plugins/HomeKiboPlanner/manifest.json
     PACKAGE_NAME HomeKiboPlanner)
 target_link_libraries(HomeKiboPlanner PRIVATE nlohmann_json::nlohmann_json)
+get_target_property(home_kibo_compile_options HomeKiboPlanner COMPILE_OPTIONS)
+list(REMOVE_ITEM home_kibo_compile_options /EHsc)
+set_property(TARGET HomeKiboPlanner PROPERTY COMPILE_OPTIONS "${home_kibo_compile_options}")
 target_compile_options(HomeKiboPlanner PRIVATE /utf-8 /EHa)
 set_property(TARGET HomeKiboPlanner PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
@@ -209,7 +212,14 @@ cabbird_add_plugin(MapMarkers
     MANIFEST plugins/MapMarkers/manifest.json
     PACKAGE_NAME MapMarkers)
 target_link_libraries(MapMarkers PRIVATE nlohmann_json::nlohmann_json)
-target_compile_options(MapMarkers PRIVATE /utf-8)
+# Guarded map reads may fault inside nested IL2CPP calls while holding GC roots.
+# Use asynchronous exception unwinding so those roots release on access violations.
+get_target_property(map_markers_compile_options MapMarkers COMPILE_OPTIONS)
+list(REMOVE_ITEM map_markers_compile_options /EHsc)
+set_property(TARGET MapMarkers PROPERTY COMPILE_OPTIONS "${map_markers_compile_options}")
+target_compile_options(MapMarkers PRIVATE /utf-8 /EHa)
+# The shared plugin PCH uses /EHsc and cannot share this exception model.
+set_property(TARGET MapMarkers PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 
 cabbird_add_plugin(RarityScan
     SOURCES plugins/RarityScan/plugin.cpp plugins/RarityScan/pet_catch.cpp
