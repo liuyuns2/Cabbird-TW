@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "id": "cabbird.home-kibo-planner",
   "name": "Home Kibo Planner",
-  "author": "Cabbird",
+  "author": "帕鲁",
   "license": "AGPL-3.0-only",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "description": "Plans Kibo assignments for the homestead and applies recommended placements.",
   "entry": "plugin.dll",
   "api": {
@@ -43,6 +43,10 @@
     },
     {
       "id": "cabbird.plugin-state",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.config",
       "minVersion": 1
     },
     {
