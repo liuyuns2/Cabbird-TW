@@ -79,7 +79,7 @@ constexpr std::array kLauncherFontScales{2.00f};
 constexpr std::array<char32_t, 7> kLauncherIcons{
     0xe838, 0xe72c, 0xe768, 0xe73e, 0xe7ba, 0xe711, 0xe8b7};
 constexpr float kDefaultDpi = 96.0f;
-constexpr std::string_view kRepositoryUrl{"https://github.com/CabbirdAP/Cabbird"};
+constexpr std::string_view kRepositoryUrl{"https://github.com/liuyuns2/Cabbird-TW"};
 constexpr std::string_view kDiscordUrl{"https://discord.gg/tfeh8QQ9Vy"};
 
 ImVec4 ThemeColor(const unitymem::CabbirdUiColor& color) noexcept {
@@ -2545,7 +2545,7 @@ void DrawLauncherTitleBar(HWND window, Graphics& graphics) {
     }
     draw->AddText(ImGui::GetFont(), Scale(28.0f),
         {title_x, origin.y + (height - Scale(28.0f)) * 0.5f + Scale(3.0f)},
-        ImGui::GetColorU32(LauncherInk()), CABBIRD_TEXT("CabbirdLauncher").c_str());
+        ImGui::GetColorU32(LauncherInk()), CABBIRD_TEXT("CabbirdLauncher-TW").c_str());
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
     ImGui::InvisibleButton("##launcher-drag", {std::max(1.0f, width - button_width * 2.0f - Scale(10.0f)), height});
     static bool drag_active{};
@@ -3719,7 +3719,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
     const int initial_y = work.top + (work_height - initial_height) / 2;
     const HWND window = CreateWindowExW(
         cabbird::launcher::kDesktopWindowExtendedStyle, window_class.lpszClassName,
-        CABBIRD_TEXT(L"CabbirdLauncher").c_str(),
+        CABBIRD_TEXT(L"CabbirdLauncher-TW").c_str(),
         cabbird::launcher::kDesktopWindowStyle, initial_x, initial_y,
         initial_width, initial_height,
         nullptr, nullptr, instance, nullptr);

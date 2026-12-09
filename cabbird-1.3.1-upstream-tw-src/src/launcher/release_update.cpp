@@ -190,7 +190,8 @@ std::optional<ReleaseInfo> ParseLatestRelease(std::string_view body) {
 const ReleaseAsset* FindRuntimeAsset(const ReleaseInfo& release) {
     if (!ParseSemanticVersion(release.version).has_value() ||
         TagToVersion(release.tag) != release.version) return nullptr;
-    const std::string name = "Cabbird-" + release.version + std::string(kReleaseRuntimeAssetSuffix);
+    const std::string name = std::string(kReleaseRuntimeAssetPrefix) + release.version +
+        std::string(kReleaseRuntimeAssetSuffix);
     const std::string prefix = "https://github.com/" + std::string(kReleaseRepository) +
         "/releases/download/";
     const std::string path = release.tag + '/' + name;
@@ -256,7 +257,7 @@ PublishResult PublishStagedRelease(
     }
     const auto staged_image = staging / kImageName;
     if (!IsRegularFile(staged_image)) {
-        result.failure = "update package does not contain CabbirdLauncher.exe";
+        result.failure = "update package does not contain CabbirdLauncher-TW.exe";
         return result;
     }
     if (!IsRegularFile(staging / kCorePath)) {
@@ -272,7 +273,7 @@ PublishResult PublishStagedRelease(
         return result;
     }
     if (!IsRegularFile(install_root / kImageName)) {
-        result.failure = "installed CabbirdLauncher.exe is unavailable";
+        result.failure = "installed CabbirdLauncher-TW.exe is unavailable";
         return result;
     }
 

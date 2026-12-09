@@ -13,16 +13,19 @@ namespace cabbird::launcher {
 // The repository that publishes this launcher, and the asset its runtime ZIP is published as.
 // Both are release data rather than translation: a translated repository name would point at a
 // release that does not exist.
-inline constexpr std::string_view kReleaseRepository{"CabbirdAP/Cabbird"};
+// Cabbird-TW (Taiwan integration) build: updates follow liuyuns2/Cabbird-TW instead of
+// CabbirdAP/Cabbird, and its runtime ZIP is published as Cabbird-TW-<version>-runtime.zip so it is
+// never mistaken for an upstream package.
+inline constexpr std::string_view kReleaseRepository{"liuyuns2/Cabbird-TW"};
 inline constexpr std::string_view kReleasePageUrl{
-    "https://github.com/CabbirdAP/Cabbird/releases/latest"};
+    "https://github.com/liuyuns2/Cabbird-TW/releases/latest"};
+inline constexpr std::string_view kReleaseRuntimeAssetPrefix{"Cabbird-TW-"};
 inline constexpr std::string_view kReleaseRuntimeAssetSuffix{"-runtime.zip"};
-inline constexpr std::wstring_view kLauncherExecutableName{L"CabbirdLauncher.exe"};
-// Used only when the release notes do not publish a share link for that provider.
-inline constexpr std::string_view kReleaseQuarkUrl{
-    "https://pan.quark.cn/s/2f550768bf62?pwd=Yegd"};
-inline constexpr std::string_view kReleaseBaiduUrl{
-    "https://pan.baidu.com/s/1TsfvjgpcgGa0neNu1DlwUQ?pwd=24kt"};
+inline constexpr std::wstring_view kLauncherExecutableName{L"CabbirdLauncher-TW.exe"};
+// Used only when the release notes do not publish a share link for that provider. The Cabbird-TW
+// build has no netdisk mirror of its own, so the buttons stay disabled unless the notes carry one.
+inline constexpr std::string_view kReleaseQuarkUrl{};
+inline constexpr std::string_view kReleaseBaiduUrl{};
 // The release lookup and the package download both address github.com, which a restricted network
 // may not reach at all. These mirrors take an absolute github.com URL behind their own host and
 // forward it, so the same request can be asked through them. They carry the lookup only: the package

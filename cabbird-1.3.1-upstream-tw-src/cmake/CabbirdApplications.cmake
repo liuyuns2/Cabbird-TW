@@ -73,7 +73,7 @@ add_executable(cabbird_launcher WIN32
     ${CABBIRD_IMGUI_WIN32_SOURCES}
 )
 set_target_properties(cabbird_launcher PROPERTIES
-    OUTPUT_NAME "CabbirdLauncher"
+    OUTPUT_NAME "CabbirdLauncher-TW"
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
 )

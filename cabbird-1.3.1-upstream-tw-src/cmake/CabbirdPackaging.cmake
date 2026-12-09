@@ -49,7 +49,7 @@ function(cabbird_install_symbols target pdb_name)
 endfunction()
 
 cabbird_install_symbols(cabbird_core_image "Cabbird.Core.pdb")
-cabbird_install_symbols(cabbird_launcher "CabbirdLauncher.pdb")
+cabbird_install_symbols(cabbird_launcher "CabbirdLauncher-TW.pdb")
 cabbird_install_symbols(cabbird_cli "cabbird-cli.pdb")
 cabbird_install_symbols(cabbird_plugin_tool "cabbird-plugin.pdb")
 foreach(cabbird_plugin_target IN LISTS CABBIRD_RELEASE_PLUGIN_TARGETS)

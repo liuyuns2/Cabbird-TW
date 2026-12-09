@@ -1,0 +1,141 @@
+diff --git a/apps/launcher/CabbirdLauncher.rc.in b/apps/launcher/CabbirdLauncher.rc.in
+index d8d809e..09eda8a 100644
+--- a/apps/launcher/CabbirdLauncher.rc.in
++++ b/apps/launcher/CabbirdLauncher.rc.in
+@@ -34,11 +34,11 @@ BEGIN
+     BEGIN
+         BLOCK "040904b0"
+         BEGIN
+-            VALUE "FileDescription", "CabbirdLauncher\0"
++            VALUE "FileDescription", "CabbirdLauncher-TW\0"
+             VALUE "FileVersion", "@PROJECT_VERSION_MAJOR@.@PROJECT_VERSION_MINOR@.@PROJECT_VERSION_PATCH@\0"
+-            VALUE "InternalName", "CabbirdLauncher\0"
+-            VALUE "OriginalFilename", "CabbirdLauncher.exe\0"
+-            VALUE "ProductName", "Cabbird\0"
++            VALUE "InternalName", "CabbirdLauncher-TW\0"
++            VALUE "OriginalFilename", "CabbirdLauncher-TW.exe\0"
++            VALUE "ProductName", "Cabbird-TW\0"
+             VALUE "ProductVersion", "@PROJECT_VERSION_MAJOR@.@PROJECT_VERSION_MINOR@.@PROJECT_VERSION_PATCH@\0"
+         END
+     END
+diff --git a/apps/launcher/main.cpp b/apps/launcher/main.cpp
+index 00e6690..fce17eb 100644
+--- a/apps/launcher/main.cpp
++++ b/apps/launcher/main.cpp
+@@ -79,7 +79,7 @@ constexpr std::array kLauncherFontScales{2.00f};
+ constexpr std::array<char32_t, 7> kLauncherIcons{
+     0xe838, 0xe72c, 0xe768, 0xe73e, 0xe7ba, 0xe711, 0xe8b7};
+ constexpr float kDefaultDpi = 96.0f;
+-constexpr std::string_view kRepositoryUrl{"https://github.com/CabbirdAP/Cabbird"};
++constexpr std::string_view kRepositoryUrl{"https://github.com/liuyuns2/Cabbird-TW"};
+ constexpr std::string_view kDiscordUrl{"https://discord.gg/tfeh8QQ9Vy"};
+ 
+ ImVec4 ThemeColor(const unitymem::CabbirdUiColor& color) noexcept {
+@@ -2545,7 +2545,7 @@ void DrawLauncherTitleBar(HWND window, Graphics& graphics) {
+     }
+     draw->AddText(ImGui::GetFont(), Scale(28.0f),
+         {title_x, origin.y + (height - Scale(28.0f)) * 0.5f + Scale(3.0f)},
+-        ImGui::GetColorU32(LauncherInk()), CABBIRD_TEXT("CabbirdLauncher").c_str());
++        ImGui::GetColorU32(LauncherInk()), CABBIRD_TEXT("CabbirdLauncher-TW").c_str());
+     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0.0f, 0.0f});
+     ImGui::InvisibleButton("##launcher-drag", {std::max(1.0f, width - button_width * 2.0f - Scale(10.0f)), height});
+     static bool drag_active{};
+@@ -3719,7 +3719,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int) {
+     const int initial_y = work.top + (work_height - initial_height) / 2;
+     const HWND window = CreateWindowExW(
+         cabbird::launcher::kDesktopWindowExtendedStyle, window_class.lpszClassName,
+-        CABBIRD_TEXT(L"CabbirdLauncher").c_str(),
++        CABBIRD_TEXT(L"CabbirdLauncher-TW").c_str(),
+         cabbird::launcher::kDesktopWindowStyle, initial_x, initial_y,
+         initial_width, initial_height,
+         nullptr, nullptr, instance, nullptr);
+diff --git a/cmake/CabbirdApplications.cmake b/cmake/CabbirdApplications.cmake
+index 5877485..c2462f7 100644
+--- a/cmake/CabbirdApplications.cmake
++++ b/cmake/CabbirdApplications.cmake
+@@ -73,7 +73,7 @@ add_executable(cabbird_launcher WIN32
+     ${CABBIRD_IMGUI_WIN32_SOURCES}
+ )
+ set_target_properties(cabbird_launcher PROPERTIES
+-    OUTPUT_NAME "CabbirdLauncher"
++    OUTPUT_NAME "CabbirdLauncher-TW"
+     CXX_STANDARD 20
+     CXX_STANDARD_REQUIRED ON
+ )
+diff --git a/cmake/CabbirdPackaging.cmake b/cmake/CabbirdPackaging.cmake
+index 7c6bfa2..1fa9dae 100644
+--- a/cmake/CabbirdPackaging.cmake
++++ b/cmake/CabbirdPackaging.cmake
+@@ -49,7 +49,7 @@ function(cabbird_install_symbols target pdb_name)
+ endfunction()
+ 
+ cabbird_install_symbols(cabbird_core_image "Cabbird.Core.pdb")
+-cabbird_install_symbols(cabbird_launcher "CabbirdLauncher.pdb")
++cabbird_install_symbols(cabbird_launcher "CabbirdLauncher-TW.pdb")
+ cabbird_install_symbols(cabbird_cli "cabbird-cli.pdb")
+ cabbird_install_symbols(cabbird_plugin_tool "cabbird-plugin.pdb")
+ foreach(cabbird_plugin_target IN LISTS CABBIRD_RELEASE_PLUGIN_TARGETS)
+diff --git a/include/cabbird/launcher/release_update.hpp b/include/cabbird/launcher/release_update.hpp
+index 245101e..d2a501c 100644
+--- a/include/cabbird/launcher/release_update.hpp
++++ b/include/cabbird/launcher/release_update.hpp
+@@ -13,16 +13,19 @@ namespace cabbird::launcher {
+ // The repository that publishes this launcher, and the asset its runtime ZIP is published as.
+ // Both are release data rather than translation: a translated repository name would point at a
+ // release that does not exist.
+-inline constexpr std::string_view kReleaseRepository{"CabbirdAP/Cabbird"};
++// Cabbird-TW (Taiwan integration) build: updates follow liuyuns2/Cabbird-TW instead of
++// CabbirdAP/Cabbird, and its runtime ZIP is published as Cabbird-TW-<version>-runtime.zip so it is
++// never mistaken for an upstream package.
++inline constexpr std::string_view kReleaseRepository{"liuyuns2/Cabbird-TW"};
+ inline constexpr std::string_view kReleasePageUrl{
+-    "https://github.com/CabbirdAP/Cabbird/releases/latest"};
++    "https://github.com/liuyuns2/Cabbird-TW/releases/latest"};
++inline constexpr std::string_view kReleaseRuntimeAssetPrefix{"Cabbird-TW-"};
+ inline constexpr std::string_view kReleaseRuntimeAssetSuffix{"-runtime.zip"};
+-inline constexpr std::wstring_view kLauncherExecutableName{L"CabbirdLauncher.exe"};
+-// Used only when the release notes do not publish a share link for that provider.
+-inline constexpr std::string_view kReleaseQuarkUrl{
+-    "https://pan.quark.cn/s/2f550768bf62?pwd=Yegd"};
+-inline constexpr std::string_view kReleaseBaiduUrl{
+-    "https://pan.baidu.com/s/1TsfvjgpcgGa0neNu1DlwUQ?pwd=24kt"};
++inline constexpr std::wstring_view kLauncherExecutableName{L"CabbirdLauncher-TW.exe"};
++// Used only when the release notes do not publish a share link for that provider. The Cabbird-TW
++// build has no netdisk mirror of its own, so the buttons stay disabled unless the notes carry one.
++inline constexpr std::string_view kReleaseQuarkUrl{};
++inline constexpr std::string_view kReleaseBaiduUrl{};
+ // The release lookup and the package download both address github.com, which a restricted network
+ // may not reach at all. These mirrors take an absolute github.com URL behind their own host and
+ // forward it, so the same request can be asked through them. They carry the lookup only: the package
+diff --git a/src/launcher/release_update.cpp b/src/launcher/release_update.cpp
+index 7fa7667..5878550 100644
+--- a/src/launcher/release_update.cpp
++++ b/src/launcher/release_update.cpp
+@@ -190,7 +190,8 @@ std::optional<ReleaseInfo> ParseLatestRelease(std::string_view body) {
+ const ReleaseAsset* FindRuntimeAsset(const ReleaseInfo& release) {
+     if (!ParseSemanticVersion(release.version).has_value() ||
+         TagToVersion(release.tag) != release.version) return nullptr;
+-    const std::string name = "Cabbird-" + release.version + std::string(kReleaseRuntimeAssetSuffix);
++    const std::string name = std::string(kReleaseRuntimeAssetPrefix) + release.version +
++        std::string(kReleaseRuntimeAssetSuffix);
+     const std::string prefix = "https://github.com/" + std::string(kReleaseRepository) +
+         "/releases/download/";
+     const std::string path = release.tag + '/' + name;
+@@ -256,7 +257,7 @@ PublishResult PublishStagedRelease(
+     }
+     const auto staged_image = staging / kImageName;
+     if (!IsRegularFile(staged_image)) {
+-        result.failure = "update package does not contain CabbirdLauncher.exe";
++        result.failure = "update package does not contain CabbirdLauncher-TW.exe";
+         return result;
+     }
+     if (!IsRegularFile(staging / kCorePath)) {
+@@ -272,7 +273,7 @@ PublishResult PublishStagedRelease(
+         return result;
+     }
+     if (!IsRegularFile(install_root / kImageName)) {
+-        result.failure = "installed CabbirdLauncher.exe is unavailable";
++        result.failure = "installed CabbirdLauncher-TW.exe is unavailable";
+         return result;
+     }
+ 
