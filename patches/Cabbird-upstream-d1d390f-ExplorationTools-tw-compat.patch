@@ -1,3 +1,22 @@
+diff --git a/plugins/ExplorationTools/exploration_auto.hpp b/plugins/ExplorationTools/exploration_auto.hpp
+index 43df74b..a694d13 100644
+--- a/plugins/ExplorationTools/exploration_auto.hpp
++++ b/plugins/ExplorationTools/exploration_auto.hpp
+@@ -365,9 +365,11 @@ private:
+     }
+     void Book(Access& a, Vec3 origin) {
+         auto* manager = a.Static(kWorld,"InteractMgr"); Require(manager,"World interaction manager is unavailable");
+-        Object* output{};
+-        a.r.Invoke(a.r.Method(a.r.Api().v1.il2cpp_object_get_class(manager),"GetAllWorldInteracts","System.Void",
+-            {"System.Collections.Generic.List<Azur.Gameplay.World.WorldInteract.WorldInteractObject>&"}),manager,{&output});
++        const auto* getAll = a.r.Method(a.r.Api().v1.il2cpp_object_get_class(manager),"GetAllWorldInteracts","System.Void",
++            {"System.Collections.Generic.List<Azur.Gameplay.World.WorldInteract.WorldInteractObject>&"});
++        // The game clears and fills this ref list; it does not allocate it, so a null list throws inside the game.
++        Object* output = a.r.New(a.r.Api().il2cpp_class_from_type(a.r.Api().v1.il2cpp_method_get_param(getAll,0)));
++        a.r.Invoke(getAll,manager,{&output});
+         a.r.Keep(output);
+         const auto book = a.r.Enum("Azur.Gameplay.World.WorldInteract.InteractType","pickUpBook");
+         const auto voice = a.r.Enum("Azur.Gameplay.World.WorldInteract.InteractType","FoundVoiceOnce");
 diff --git a/plugins/ExplorationTools/exploration_targets.hpp b/plugins/ExplorationTools/exploration_targets.hpp
 index 752b4d7..7fc137e 100644
 --- a/plugins/ExplorationTools/exploration_targets.hpp
@@ -41,7 +60,7 @@ index 752b4d7..7fc137e 100644
      std::uint32_t revision_{};
      std::set<int> seen_;
 diff --git a/plugins/ExplorationTools/farm.hpp b/plugins/ExplorationTools/farm.hpp
-index 814efb3..fc0c0df 100644
+index 814efb3..dcfd78c 100644
 --- a/plugins/ExplorationTools/farm.hpp
 +++ b/plugins/ExplorationTools/farm.hpp
 @@ -5,6 +5,7 @@
@@ -52,7 +71,15 @@ index 814efb3..fc0c0df 100644
  #include <filesystem>
  #include <fstream>
  #include <iterator>
-@@ -123,12 +124,14 @@ public:
+@@ -77,6 +78,7 @@ public:
+     }
+     void BeginFrame(){std::scoped_lock lock(mutex_);effective_=desired_;}
+     bool StartRequested()const noexcept{return action_.load()==Action::Start;}
++    bool StopRequested()const noexcept{return action_.load()==Action::Stop;}
+     bool Running()const noexcept{return running_;}
+     bool Busy()const noexcept{return running_||hold_.id||area_.active;}
+     bool Owned()const noexcept{return hold_.id||area_.active||effects_.Owned();}
+@@ -123,12 +125,14 @@ public:
              command=action_.exchange(Action::None);
              if(!configured_){if(command!=Action::None||(effective_.pick&&effective_.pickIdle)||(effective_.aura&&effective_.auraIdle))Require(false,profileError_);return;}
              const auto now=GetTickCount64();
@@ -68,7 +95,7 @@ index 814efb3..fc0c0df 100644
              const auto player=ReadPlayer(player_);
              if(running_&&a.Scene()!=scene_){Halt(a);throw std::runtime_error("The world changed during automatic collection");}
              if(hold_.id){
-@@ -151,7 +154,38 @@ public:
+@@ -151,7 +155,38 @@ public:
              if(command!=Action::Area&&command!=Action::Reset){try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
          }catch(...){Failure("Automatic collection Game callback failed");try{Halt(a);}catch(...){}try{effects_.Stop(runtime,extended);}catch(...){}}
      }
@@ -107,7 +134,7 @@ index 814efb3..fc0c0df 100644
          action_.store(Action::None);running_=false;phase_=Phase::Idle;current_.reset();waitSince_=0;
          std::exception_ptr first;
          try{CancelTravel();}catch(...){first=std::current_exception();}
-@@ -186,7 +220,7 @@ public:
+@@ -186,7 +221,7 @@ public:
                  check(keys[group], names[group], selected);
                  desired_.groups = selected ? desired_.groups | (1 << group) : desired_.groups & ~(1 << group);
              }
@@ -116,7 +143,7 @@ index 814efb3..fc0c0df 100644
              slider("farm.settle", "Settle after landing (s)", desired_.settle, 0.5f, 10);
              slider("farm.stay", "Maximum time per target (s)", desired_.stay, 1.5f, 120);
              const auto action = [&](const char* key, const char* english, Action command) {
-@@ -234,57 +268,122 @@ private:
+@@ -234,57 +269,122 @@ private:
              effective_.pickRange,effective_.pickInterval,effective_.aura,effective_.auraTargets,effective_.auraHits,effective_.auraFlash,effective_.auraColorful,effective_.auraIdle,effective_.auraRadius,effective_.auraInterval};
      }
      static std::string Fold(std::string value){for(auto& ch:value)if(ch>='A'&&ch<='Z')ch=static_cast<char>(ch-'A'+'a');return value;}
@@ -258,7 +285,7 @@ index 814efb3..fc0c0df 100644
      }
      void RefreshArea(exploration::Access& a,exploration::Targets& targets){
          if(area_.active)return;
-@@ -342,6 +441,21 @@ private:
+@@ -342,6 +442,21 @@ private:
          }
          return false;
      }
@@ -280,7 +307,7 @@ index 814efb3..fc0c0df 100644
      void Failure(std::string_view error) noexcept {
          failed_.store(true);
          try {
-@@ -357,7 +471,7 @@ private:
+@@ -357,7 +472,7 @@ private:
          hold_ = {};
      }
      void CancelTravel() { pending_ = false; ReleaseHold(); }
@@ -289,7 +316,7 @@ index 814efb3..fc0c0df 100644
          CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)}; request.entity_id = player.entity_id;
          const char* names[]{"x", "y", "z"};
          for (int i{}; i < 3; ++i) {
-@@ -371,9 +485,10 @@ private:
+@@ -371,9 +486,10 @@ private:
          }
          CabbirdUnityPlayerWriteResultV1 previous{sizeof(previous)};
          baseline_ = sdk::Succeeded(teleport_->state(teleport_->user, &previous)) ? previous.request_sequence : 0;
@@ -301,7 +328,7 @@ index 814efb3..fc0c0df 100644
      }
  
      sdk::Localizer* text_{};
-@@ -393,7 +508,7 @@ private:
+@@ -393,7 +509,7 @@ private:
      CabbirdGenerationHandleV1 hold_{};std::array<double,3> target_{};
      std::uint64_t entity_{},generation_{},done_{},gone_{};
      std::uint32_t baseline_{},sequence_{},emptyRevision_{};
@@ -311,7 +338,7 @@ index 814efb3..fc0c0df 100644
      Phase phase_{};int scene_{},runGroups_{},remaining_{};std::string runKeyword_;
      std::optional<exploration::Target> current_;std::map<int,std::set<int>> visited_;
 diff --git a/plugins/ExplorationTools/farm_native.hpp b/plugins/ExplorationTools/farm_native.hpp
-index 636cf49..eb8f8ae 100644
+index 636cf49..b2343cc 100644
 --- a/plugins/ExplorationTools/farm_native.hpp
 +++ b/plugins/ExplorationTools/farm_native.hpp
 @@ -12,6 +12,7 @@
@@ -495,7 +522,18 @@ index 636cf49..eb8f8ae 100644
              else if(now-request.sent>60){request.reply.Reset(r);it=requests_.erase(it);}
              else ++it;
          }
-@@ -368,9 +445,16 @@ private:
+@@ -343,7 +420,9 @@ private:
+             const auto state=State(r,map,id);
+             if(state.complete){tried_[id]=now+60;it=pending_.erase(it);}
+             else if(state.present&&state.step>=static_cast<std::uint32_t>(pending.steps)&&state.hp==0){
+-                Interact(r,map,id,pending.tool==0?attacked_:collect_,pending.tool,pending.config,now);tried_[id]=now+12;it=pending_.erase(it);
++                // Set the default cooldown first: Interact() overwrites it with a shorter retry or a longer
++                // cooldown when the game rejects the object, and that choice has to stand.
++                tried_[id]=now+12;Interact(r,map,id,pending.tool==0?attacked_:collect_,pending.tool,pending.config,now);it=pending_.erase(it);
+             }else{
+                 if(now-pending.at>1.2){StateZero(r,pending.node,pending.tool,pending.config,pending.steps);pending.at=now+.6;}
+                 ++it;
+@@ -368,9 +447,16 @@ private:
                      if(!room())break;const auto& node=items_[index];
                      if(!Ready(node,now)||Squared(node.position,position)>range2)continue;
                      if(State(r,map,node.id).complete){tried_[node.id]=now+60;continue;}
@@ -513,7 +551,7 @@ index 636cf49..eb8f8ae 100644
          }
          if(options.pickBreakable&&room()){
              auto* store=r.Invoke(r.Method("Lens.Gameplay.UI.CollectionToolStore","GetStore","Lens.Gameplay.UI.CollectionToolStore",{},true));
-@@ -381,7 +465,7 @@ private:
+@@ -381,7 +467,7 @@ private:
                  if(!Ready(node,now)||Squared(node.position,position)>range2||!Active(r,map,node.id))continue;
                  const auto state=State(r,map,node.id);if(state.complete){tried_[node.id]=now+60;continue;}
                  const auto config=tools[static_cast<std::size_t>(node.tool)];
@@ -522,7 +560,7 @@ index 636cf49..eb8f8ae 100644
                  if(node.tool&&!(state.present&&state.step>=static_cast<std::uint32_t>(node.steps)&&state.hp==0)){
                      StateZero(r,node,node.tool,config,node.steps);tried_[node.id]=now+12;pending_[node.id]={node,node.tool,config,node.steps,now+.35};
                  }else{tried_[node.id]=now+12;Interact(r,map,node.id,node.tool==0?attacked_:collect_,node.tool,config,now);}
-@@ -416,7 +500,7 @@ private:
+@@ -416,7 +502,7 @@ private:
          r.Api().v1.il2cpp_gchandle_free(errorSet_);errorSet_=nullptr;
      }
      void ClearPickup() {
@@ -531,7 +569,7 @@ index 636cf49..eb8f8ae 100644
          city_=0;cacheReady_=liveReady_=false;cacheAt_=liveAt_=lastTime_=nextPick_=nextPrune_=0;
      }
      void ResetPickup(Runtime& r) {
-@@ -434,9 +518,10 @@ private:
+@@ -434,9 +520,10 @@ private:
      std::set<std::int32_t> chestTypes_,excluded_,ownedErrors_;
      std::map<std::int32_t,std::optional<BreakMeta>> metadata_;
      std::map<std::int32_t,double> tried_;
@@ -557,7 +595,7 @@ index b385256..5dba9e9 100644
      "farm.stay": "每个目标最多停留（秒）",
      "farm.start": "开始自动采集",
 diff --git a/plugins/ExplorationTools/locales/zh-TW.json b/plugins/ExplorationTools/locales/zh-TW.json
-index df4a44a..f706669 100644
+index 13adece..a31a05d 100644
 --- a/plugins/ExplorationTools/locales/zh-TW.json
 +++ b/plugins/ExplorationTools/locales/zh-TW.json
 @@ -163,7 +163,7 @@
@@ -570,10 +608,18 @@ index df4a44a..f706669 100644
      "farm.stay": "每個目標最多停留（秒）",
      "farm.start": "開始自動採集",
 diff --git a/plugins/ExplorationTools/plugin.cpp b/plugins/ExplorationTools/plugin.cpp
-index 5ad5711..39e79b0 100644
+index 5ad5711..3f609db 100644
 --- a/plugins/ExplorationTools/plugin.cpp
 +++ b/plugins/ExplorationTools/plugin.cpp
-@@ -268,7 +268,10 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
+@@ -263,12 +263,17 @@ CabbirdStatusV1 CABBIRD_CALL TickV2(void* raw, const CabbirdIl2CppApiV2* api) no
+         const auto intent=c.intent.exchange(nullptr);
+         auto* map = PlayerValid(player) ? access.Map() : nullptr;
+         if (!map || !access.Boolean(access.Get(map, "IsScenePrepared"))) {
+-            const bool stop = intent && intent->command == Command::Stop;
++            // Either stop control counts here: the explorer intent, or the collection panel's Stop, which
++            // Farm::Tick never sees while the scene is unavailable.
++            const bool stop = (intent && intent->command == Command::Stop) || c.farm.StopRequested();
+             if (stop) c.sceneUnavailable.store(false);
              else if (intent != nullptr || c.farm.StartRequested() || automaticWork) c.sceneUnavailable.store(true);
              if (intent && (intent->command == Command::Start || intent->command == Command::Waypoints)) c.automaticFailed.store(true);
              if (c.explorer.Running() || c.explorer.Owned()) c.explorer.Stop(access, true);
