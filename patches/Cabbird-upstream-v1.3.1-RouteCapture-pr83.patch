@@ -1,0 +1,843 @@
+diff --git a/plugins/RouteCapture/capture.cpp b/plugins/RouteCapture/capture.cpp
+index c111693..977c50f 100644
+--- a/plugins/RouteCapture/capture.cpp
++++ b/plugins/RouteCapture/capture.cpp
+@@ -51,7 +51,7 @@ constexpr bool kRoute = false;
+ constexpr std::string_view kContract = "sakuya.capture.v1", kId = "sakuya.capture", kName = "Capture",
+                            kConfigId = "capture-settings", kWindowId = "azur-capture";
+ #endif
+-constexpr std::string_view kVersion = "0.4.0";
++constexpr std::string_view kVersion = "0.4.4";
+ constexpr int kSpotMode = 5;
+ constexpr std::size_t kMaximumTargets = 40;
+ constexpr std::size_t kNameBytes = 64;
+@@ -59,9 +59,9 @@ constexpr std::size_t kMaximumSpots = 500;
+ constexpr std::size_t kMaximumRouteFamilies = 64;
+ constexpr double kCoordinateLimit = 1000000.0;
+ constexpr auto kTickInterval = 200ms;
+-constexpr auto kGotoTimeout = 9s;
+-constexpr auto kPendingLimit = 6s;
+ constexpr double kArriveRadius = 6.0;
++// smallWindow: the window used while capturing (UnityEngine.FullScreenMode.Windowed = 3).
++constexpr std::int32_t kSmallWidth = 800, kSmallHeight = 600, kWindowedMode = 3;
+ 
+ // Star knot cards on the JP client (common_item type 410). Names come from the locale.
+ constexpr std::array<std::uint32_t, 10> kCardIds{1000001, 1000002, 1000003, 1000004, 1000005,
+@@ -105,8 +105,9 @@ Json Schema() {
+         {"ballList", {{"type", "string"}, {"maxLength", 512}}},
+         {"catalogPetId", IntegerSchema(0, 2147483647)},
+         {"weakenBoss", ToggleSchema()}, {"hpPercent", NumberSchema(5, 60)}, {"allowUnknown", ToggleSchema()},
+-        {"ball", IntegerSchema(0, 99999999)}, {"allowedBalls", IntegerSchema(0, 1023)},
+-        {"tpDelay", NumberSchema(0, 15)}, {"capDelay", NumberSchema(0, 60)}, {"skipAir", ToggleSchema()},
++        {"ball", IntegerSchema(0, 99999999)}, {"allowedBalls", IntegerSchema(0, 1023)}, {"shinyPrismatic", ToggleSchema()},
++        {"tpDelay", NumberSchema(0, 15)}, {"tpLoadSeconds", NumberSchema(2, 30)}, {"tpRetries", IntegerSchema(1, 100)},
++        {"tpRetryGap", NumberSchema(0, 15)}, {"smallWindow", ToggleSchema()}, {"capDelay", NumberSchema(0, 60)}, {"skipAir", ToggleSchema()},
+         {"skipBoss", ToggleSchema()}, {"pointOnce", ToggleSchema()}, {"livePoints", ToggleSchema()},
+         {"killNonSpecial", ToggleSchema()}, {"killDexFull", ToggleSchema()}, {"mapUnfilled", ToggleSchema()},
+         {"requireCatchable", ToggleSchema()}, {"muteToasts", ToggleSchema()}, {"killOthers", ToggleSchema()},
+@@ -146,7 +147,8 @@ Json Schema() {
+         "verifyCapture", "spotAttempts", "spotBatch", "groupKill", "spotStagger", "waitPoints", "targetFilter",
+         "routeFilter", "addToKill", "skipSpecialTypes", "specialMask", "mapRadius", "dexRadius", "mapWait",
+         "dexWait", "spotKillRadius", "spotKillHits", "ballList", "catalogPetId", "hideDamageText", "spotLandSeconds",
+-        "scanGapSeconds", "scanBatch", "captureLimit", "releaseCaught", "craftQuick", "craftItem"};
++        "scanGapSeconds", "scanBatch", "captureLimit", "releaseCaught", "craftQuick", "craftItem", "tpLoadSeconds", "shinyPrismatic",
++        "tpRetries", "tpRetryGap", "smallWindow"};
+     auto& required = schema["required"];
+     std::erase_if(required.get_ref<Json::array_t&>(), [&](const Json& key) {
+         return std::find(std::begin(added), std::end(added), key.get<std::string>()) != std::end(added);
+@@ -155,7 +157,7 @@ Json Schema() {
+ }
+ 
+ bool Valid(const Settings& s) {
+-    const auto toggles = {s.weakenBoss, s.allowUnknown, s.skipAir, s.skipBoss, s.pointOnce, s.livePoints,
++    const auto toggles = {s.weakenBoss, s.allowUnknown, s.shinyPrismatic, s.smallWindow, s.skipAir, s.skipBoss, s.pointOnce, s.livePoints,
+                           s.killNonSpecial, s.killDexFull, s.mapUnfilled, s.requireCatchable, s.muteToasts,
+                           s.killOthers, s.killSkipUnfilled, s.skipSpecial, s.killOnFull, s.resumeTimer,
+                           s.routeLine, s.routeTargets, s.autoEnter, s.autoRelease, s.autoCraft,
+@@ -164,7 +166,8 @@ bool Valid(const Settings& s) {
+     if (!std::all_of(toggles.begin(), toggles.end(), Toggle)) return false;
+     if (std::find(kModes.begin(), kModes.end(), s.mode) == kModes.end()) return false;
+     if (!Range(s.radius, 5, 120) || s.waitSeconds < 1 || s.waitSeconds > 30 || !Range(s.hpPercent, 5, 60) ||
+-        s.ball > 99999999 || s.allowedBalls > 1023 || !Range(s.tpDelay, 0, 15) || !Range(s.capDelay, 0, 60) ||
++        s.ball > 99999999 || s.allowedBalls > 1023 || !Range(s.tpDelay, 0, 15) || !Range(s.tpLoadSeconds, 2, 30) || !Range(s.capDelay, 0, 60) ||
++        s.tpRetries < 1 || s.tpRetries > 100 || !Range(s.tpRetryGap, 0, 15) ||
+         s.killHits < 1 || s.killHits > 64 || !Range(s.killRadius, 5, 60) || s.respawnSeconds < 0 ||
+         s.respawnSeconds > 7200 || s.spotSettleSeconds < 2 || s.spotSettleSeconds > 60 || s.spotRadius < 5 ||
+         s.spotRadius > 500 || s.targets.size() > kMaximumTargets || s.spots.size() > kMaximumSpots ||
+@@ -408,6 +411,8 @@ struct Context {
+     Clock::time_point next_bind{}, next_tick{}, next_retry{}, next_points{}, next_snapshot{}, next_position{};
+     Clock::time_point pending_since{}, goto_deadline{};
+     bool goto_pending{}, arrived{}, kill_switch{}, hold_lost{};
++    // The screen mode taken before switching to the small capture window; restored when capture ends.
++    struct Screen { bool saved{}; std::int32_t width{}, height{}, mode{}; } screen;
+     Clock::time_point round_wait_until{};  // a finished round waits here for the respawn
+     azur::Vec3 goto_target{};
+     int slow_ticks{};
+@@ -809,18 +814,38 @@ void StopCapture(Context& c, const azur::Managed& m, native::Runtime& r) {
+     c.local.status.clear(); c.local.error.clear(); c.stop_pending = false;
+ }
+ 
++// smallWindow: windowed 800 x 600 while capturing is on; the width, height and mode taken before go back after it.
++void SyncScreen(Context& c, const azur::Managed& m, bool small) {
++    if (small == c.screen.saved) return;
++    constexpr auto kInt = "System.Int32", kMode = "UnityEngine.FullScreenMode";
++    auto* screen = m.RequireClass("UnityEngine", "Screen");
++    const auto* set = m.RequireMethod(screen, "SetResolution", {kInt, kInt, kMode}, "System.Void", true);
++    if (small) {
++        c.screen.width = m.Call<std::int32_t>(m.RequireMethod(screen, "get_width", {}, kInt, true), kInt);
++        c.screen.height = m.Call<std::int32_t>(m.RequireMethod(screen, "get_height", {}, kInt, true), kInt);
++        c.screen.mode = m.Call<std::int32_t>(m.RequireMethod(screen, "get_fullScreenMode", {}, kMode, true), kMode);
++        c.screen.saved = true;
++        std::int32_t width = kSmallWidth, height = kSmallHeight, mode = kWindowedMode;
++        m.Call(set, nullptr, {&width, &height, &mode});
++        return;
++    }
++    c.screen.saved = false;
++    m.Call(set, nullptr, {&c.screen.width, &c.screen.height, &c.screen.mode});
++}
++
+ void Goto(Context& c, const azur::Managed& m, azur::Vec3 target, Clock::time_point now) {
+     azur::Require(c.collision_mask >= 0, "The capture compatibility profile is unavailable");
+     if (!c.ground.Bound()) c.ground.Bind(m, c.collision_mask);
+     if (c.ground.Active()) c.ground.Cancel(m, c.hold);
+-    c.ground.Start(m, c.mover, c.hold, target, true, 200.f);
++    c.ground.Start(m, c.mover, c.hold, target, true, 200.f, c.s.tpLoadSeconds);
+     c.goto_pending = true;
+     c.arrived = false;
+     c.goto_target = target;
+-    c.goto_deadline = now + kGotoTimeout;
++    // Landing may take the whole load wait; the arrival check gets a few seconds more on top.
++    c.goto_deadline = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(c.s.tpLoadSeconds + 5.f));
+ }
+ 
+-void PollArrival(Context& c, const azur::Managed& m, native::Runtime& r, Clock::time_point now) {
++void PollArrival(Context& c, const azur::Managed& m, Clock::time_point now) {
+     if (!c.goto_pending) return;
+     try {
+         const auto p = c.mover.Position(m, c.mover.Controlled(m));
+@@ -833,9 +858,10 @@ void PollArrival(Context& c, const azur::Managed& m, native::Runtime& r, Clock::
+         }
+     } catch (const azur::ManagedError&) {}
+     if (now >= c.goto_deadline) {
+-        DisableCapture(c);
+-        StopCapture(c, m, r);
+-        c.local.error = c.w.Text("status.goto_timeout", "Teleport timed out; capturing stopped");
++        // Not there in time: the route decides (teleport again or skip the stop) instead of stopping the run.
++        c.goto_pending = false;
++        c.arrived = true;
++        c.local.status = c.w.Text("status.goto_timeout", "Teleport wait timed out; checking the stop again");
+     }
+ }
+ 
+@@ -864,7 +890,7 @@ void ReturnFromMining(Context& c, const azur::Managed& m) {
+     c.mining_exhausted = true;
+     if (c.mining_active && c.wait_position_valid && c.local.world == c.wait_world) {
+         if (!c.ground.Bound()) c.ground.Bind(m, c.collision_mask);
+-        c.ground.Start(m, c.mover, c.hold, c.wait_position, true, 200.f);
++        c.ground.Start(m, c.mover, c.hold, c.wait_position, true, 200.f, c.s.tpLoadSeconds);
+         c.mining_returning = true;
+     }
+     c.mining_active = false;
+@@ -904,7 +930,7 @@ void TickMining(Context& c, const azur::Managed& m, native::Runtime& r, Clock::t
+     if (!result.position) { ReturnFromMining(c, m); return; }
+     const auto p = *result.position;
+     if (!c.ground.Bound()) c.ground.Bind(m, c.collision_mask);
+-    c.ground.Start(m, c.mover, c.hold, {p.x, p.y, p.z}, true, 200.f);
++    c.ground.Start(m, c.mover, c.hold, {p.x, p.y, p.z}, true, 200.f, c.s.tpLoadSeconds);
+     c.mining_active = c.mining_target = true;
+     c.mine_timeout = now + 20s;
+ }
+@@ -1004,7 +1030,7 @@ void CaptureTick(Context& c, const azur::Managed& m, native::Runtime& r, std::in
+     if (PollTask(c, m, r, now)) return;
+     if (c.ground.Active()) {
+         if (c.pending_since == Clock::time_point{}) c.pending_since = now;
+-        else if (now - c.pending_since > kPendingLimit) {
++        else if (now - c.pending_since > std::chrono::duration<float>(c.s.tpLoadSeconds + 3.f)) {
+             // A transfer that never lands would keep the player pinned.
+             c.ground.Cancel(m, c.hold);
+             c.pending_since = {};
+@@ -1036,7 +1062,7 @@ void CaptureTick(Context& c, const azur::Managed& m, native::Runtime& r, std::in
+         c.mining_returning = false;
+         c.engine.Resume();
+     }
+-    PollArrival(c, m, r, now);
++    PollArrival(c, m, now);
+     if (!c.running) return;
+     if (c.goto_pending || c.ground.Active()) {
+         c.local.phase = "travel";
+@@ -1205,6 +1231,8 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
+             try { c.ground.Tick(m, c.mover, c.hold); }
+             catch (const std::exception& error) { RuntimeFailure(c, error.what(), now); }
+         }
++        try { SyncScreen(c, m, c.enabled.load() && c.s.smallWindow); }
++        catch (const std::exception& error) { RuntimeFailure(c, error.what(), now); }
+         c.local.world_ready = c.mover.WorldReady(m);
+         if (!c.local.world_ready) {
+             if (c.running) StopCapture(c, m, r);
+@@ -1285,6 +1313,8 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
+         }
+         else if (c.task_active) static_cast<void>(PollTask(c, m, r, now));
+         else if (c.mining_manual) TickMining(c, m, r, now);
++        for (const auto& line : c.engine.TakeNotes())
++            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": " + line);
+         const bool visible = NowMs() - c.drawn_at.load() < 1000;
+         if (visible && now >= c.next_snapshot) {
+             c.next_snapshot = now + 500ms;
+@@ -1348,7 +1378,7 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
+         const bool visible = NowMs() - c.drawn_at.load() < 1000;
+         if (!pending && !c.enabled.load() && !c.running && !c.task_active && !c.mining_manual && !c.s.autoEnter &&
+             !c.cancel_task.load() && c.record_requests.load() == 0 &&
+-            !c.ground.Active() && !c.stop_pending && !c.engine.Owned() && !visible) return;
++            !c.ground.Active() && !c.stop_pending && !c.engine.Owned() && !c.screen.saved && !visible) return;
+         c.hold.KeepSampled();
+         if (!c.hold.Maintain()) c.hold_lost = true;
+         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, Work, &c);
+@@ -1369,6 +1399,7 @@ CabbirdStatusV1 CABBIRD_CALL CleanupWork(void* raw, const CabbirdIl2CppApiV2* ap
+         const azur::Runtime runtime(api->v1);
+         const azur::Managed m(runtime);
+         StopCapture(c, m, r);
++        try { SyncScreen(c, m, false); } catch (...) {}
+         return Ok();
+     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+ }
+@@ -1559,6 +1590,15 @@ void DrawOverview(Context& c, const Json& snap) {
+         else Text(c, c.w.Format("catalog.unknown", "No catalog count for Kibo {0}", {std::to_string(c.shown.catalog_id)}));
+     }
+     if (!Str(snap, "capError").empty()) Wrapped(c, "! " + Str(snap, "capError"));
++    if (snap.contains("killNames") && snap["killNames"].is_object() && !snap["killNames"].empty()) {
++        // Kills per kibo since the last counter reset, most first.
++        std::vector<std::pair<int, std::string>> kills;
++        for (const auto& [name, count] : snap["killNames"].items()) kills.emplace_back(count.get<int>(), name);
++        std::stable_sort(kills.begin(), kills.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
++        std::string text;
++        for (const auto& [count, name] : kills) text += (text.empty() ? "" : "  ") + name + " x" + std::to_string(count);
++        Wrapped(c, c.w.Format("overview.kill_names", "Kills by kibo: {0}", {text}));
++    }
+     Text(c, c.w.Format("overview.points", "Map {0}: {1} spawn points, {2} loaded kibo",
+                        {std::to_string(c.shown.world), std::to_string(static_cast<int>(Num(snap, "staticPoints"))),
+                         std::to_string(static_cast<int>(Num(snap, "livePoints")))}));
+@@ -1963,6 +2003,10 @@ void DrawSettings(Context& c, const Json& snap) {
+     auto& timeout = s.mode == 1 ? s.mapWait : s.mode == 2 ? s.dexWait : s.waitSeconds;
+     Slider(c, c.w.Text("set.radius", "Search radius (m)"), radius, 5, 120);
+     Slider(c, c.w.Text("set.tp_delay", "Wait after teleport (s)"), s.tpDelay, 0, 15);
++    Slider(c, c.w.Text("set.tp_load_seconds", "Longest wait for the target area to load (s)"), s.tpLoadSeconds, 2, 30);
++    SliderInt(c, c.w.Text("set.tp_retries", "Teleports per route stop until arrived"), s.tpRetries, 1, 100);
++    Slider(c, c.w.Text("set.tp_retry_gap", "Wait before teleporting again (s)"), s.tpRetryGap, 0, 15);
++    Check(c, c.w.Text("set.small_window", "Windowed 800 x 600 while capturing"), s.smallWindow);
+     Slider(c, c.w.Text("set.cap_delay", "Delay between captures (s)"), s.capDelay, 0, 60);
+     SliderInt(c, c.w.Text("set.wait_seconds", "Protocol reply timeout (s)"), timeout, 1, 30);
+     Check(c, c.w.Text("set.skip_air", "Skip airborne kibo (height difference over 12 m)"), s.skipAir);
+@@ -2008,6 +2052,10 @@ void DrawSettings(Context& c, const Json& snap) {
+         Check(c, CardName(c, kCardIds[i]) + "##allow" + std::to_string(i), on);
+         s.allowedBalls = on ? (s.allowedBalls | (1u << i)) : (s.allowedBalls & ~(1u << i));
+     }
++    Check(c, c.w.Text("set.shiny_prismatic",
++                      "Use the prismatic card first on plain shiny kibo (experimental: untested, the developer never "
++                      "meets shinies; no responsibility for any loss)"),
++          s.shinyPrismatic);
+     c.ui->separator(c.ui->user);
+ 
+     Text(c, c.w.Text("group.filter", "Capture filters"));
+diff --git a/plugins/RouteCapture/common/include/azur/teleport.hpp b/plugins/RouteCapture/common/include/azur/teleport.hpp
+index 9dfc835..969b7fc 100644
+--- a/plugins/RouteCapture/common/include/azur/teleport.hpp
++++ b/plugins/RouteCapture/common/include/azur/teleport.hpp
+@@ -62,10 +62,10 @@ public:
+     // True when the last finished transfer placed the player on the sampled ground.
+     bool Landed() const noexcept { return landed_; }
+ 
+-    // Kibo GroundTeleport(). Lands immediately when the target ground is already loaded,
+-    // otherwise holds above the target and finishes from Tick().
++    // Kibo GroundTeleport(). Holds above the target and lands from Tick() once the game reports the
++    // colliders of the target block as loaded; after load_seconds it lands without that report.
+     void Start(const Managed& m, const Mover& mover, PositionHold& hold, Vec3 target, bool has_height,
+-               float search_height);
++               float search_height, float load_seconds);
+     void Tick(const Managed& m, const Mover& mover, PositionHold& hold);
+     // Restores the position checks; safe to call when nothing is pending.
+     void Cancel(const Managed& m, PositionHold& hold);
+@@ -81,7 +81,7 @@ private:
+         bool active{}, has_height{}, checks_owned{}, original_check{};
+         Vec3 target{}, hold{};
+         float search_height{200};
+-        std::uint64_t started{};
++        std::uint64_t started{}, deadline{};
+         unsigned frame{};
+         std::int32_t world{};
+         Object* component{};
+@@ -96,10 +96,13 @@ private:
+     bool Surface(const Managed& m, Vec3 target, float search, bool hint_known, float hint, Vec3& out) const;
+     bool Sample(const Managed& m, Vec3 target, bool known_height, float search, bool require_collision,
+                 Vec3& out) const;
++    // The game's collider streaming follows the player; true once it has seen `at` and the block there is loaded.
++    bool CollidersLoaded(const Managed& m, Vec3 at) const;
+ 
+     bool bound_{}, landed_{}, exploration_hold_{};
+-    std::int32_t collision_mask_{};
+-    Field *controller_{}, *check_{};
++    std::int32_t collision_mask_{}, block_not_loaded_{};
++    Field *controller_{}, *check_{}, *collider_streaming_{}, *tracing_{};
++    const Method *scene_instance_{}, *stream_loaded_{};
+     const Method *position_manager_{}, *my_component_{}, *manager_check_{}, *component_check_{};
+     const Method *vertical_nav_{}, *vertical_{}, *sample_{}, *align_{}, *nearest_nav_{}, *height_{};
+     Transfer transfer_;
+diff --git a/plugins/RouteCapture/common/src/teleport.cpp b/plugins/RouteCapture/common/src/teleport.cpp
+index 36b596a..406cca5 100644
+--- a/plugins/RouteCapture/common/src/teleport.cpp
++++ b/plugins/RouteCapture/common/src/teleport.cpp
+@@ -30,13 +30,13 @@ bool GroundValid(Vec3 p, Vec3 origin, float max_horizontal_squared = 400.f) {
+     const float x = p.x - origin.x, z = p.z - origin.z;
+     return Finite(p) && p.y > -500 && p.y < 2000 && x * x + z * z < max_horizontal_squared;
+ }
+-Vec3 Landing(Vec3 target, Vec3 sampled, bool known_height, bool immediate) {
++Vec3 Landing(Vec3 target, Vec3 sampled, bool known_height) {
+     if (known_height) {
+         target.y = (std::fabs(sampled.y - target.y) > 3.f || sampled.y < target.y - .5f) ? target.y + .55f
+                                                                                        : sampled.y + .35f;
+         return target;
+     }
+-    sampled.y += immediate ? .45f : .55f;
++    sampled.y += .55f;
+     return sampled;
+ }
+ }  // namespace
+@@ -195,6 +195,16 @@ void GroundTeleporter::Bind(const Managed& m, std::int32_t collision_mask) {
+     align_ = m.RequireMethod(nav, "AlignCollisionPosition", {kVector3, kInt}, kVector3, true);
+     nearest_nav_ = m.RequireMethod(scene, "FindNearestNavGroundPoint", {kVector3, "UnityEngine.Vector3&", kFloat, kFloat}, kBool, true);
+     height_ = m.RequireMethod(scene, "GetPositionHeightIgnoreWaterDepth", {kVector3}, kFloat, true);
++    constexpr auto WS = "Lens.Gameplay.Managers.WorldScene";
++    constexpr auto kStreamState = "Lens.Gameplay.Managers.WorldScene.ColliderStreamingState";
++    auto* streaming = m.RequireClass(WS, "ColliderStreaming");
++    scene_instance_ = m.RequireMethod(scene, "get__instance", {}, "Lens.Gameplay.Managers.WorldScene.WorldSceneManager", true);
++    collider_streaming_ = m.RequireField(scene, "_colliderStreaming", "Lens.Gameplay.Managers.WorldScene.ColliderStreaming");
++    tracing_ = m.RequireField(streaming, "m_tracingPosition", kVector3);
++    stream_loaded_ = m.RequireMethod(streaming, "IsStreamAllLoaded", {}, kStreamState);
++    m.Api().il2cpp_field_static_get_value(
++        m.RequireField(m.RequireClass(WS, "ColliderStreamingState"), "PosBlockNotLoaded", kStreamState, true),
++        &block_not_loaded_);
+     collision_mask_ = collision_mask;
+     bound_ = true;
+ }
+@@ -251,6 +261,20 @@ void GroundTeleporter::RestoreChecks(const Managed& m, PositionHold& hold) {
+     transfer_.checks_owned = false;
+ }
+ 
++bool GroundTeleporter::CollidersLoaded(const Managed& m, Vec3 at) const {
++    // Scenes without collider streaming have nothing to wait for.
++    auto* scene = m.Call(scene_instance_);
++    auto* streaming = scene ? m.Read<Object*>(scene, collider_streaming_) : nullptr;
++    if (!streaming) return true;
++    // The tracing position is the player's position as of the streaming's last update; before it
++    // reaches the target the state still describes the departure block.
++    const auto tracing = m.Read<Vec3>(streaming, tracing_);
++    const float x = tracing.x - at.x, z = tracing.z - at.z;
++    if (x * x + z * z > 4.f) return false;
++    return m.Call<std::int32_t>(stream_loaded_, "Lens.Gameplay.Managers.WorldScene.ColliderStreamingState", streaming) !=
++           block_not_loaded_;
++}
++
+ bool GroundTeleporter::HeightHint(const Managed& m, float x, float z, float& output) const {
+     Vec3 origin{x, 0, z};
+     const auto value = m.Call<float>(height_, kFloat, nullptr, {&origin});
+@@ -341,7 +365,7 @@ bool GroundTeleporter::Sample(const Managed& m, Vec3 target, bool known_height,
+ }
+ 
+ void GroundTeleporter::Start(const Managed& m, const Mover& mover, PositionHold& hold, Vec3 target, bool has_height,
+-                             float search_height) {
++                             float search_height, float load_seconds) {
+     Require(bound_, "Ground teleport metadata is not bound");
+     Require(!transfer_.active, "A ground teleport is already pending");
+     if (transfer_.checks_owned) RestoreChecks(m, hold);
+@@ -353,12 +377,9 @@ void GroundTeleporter::Start(const Managed& m, const Mover& mover, PositionHold&
+     if (!std::isfinite(target.y) || std::fabs(target.y) > 5000) has_height = false;
+     if (!has_height) target.y = mover.Position(m, player).y;
+     const float search = std::isfinite(search_height) && search_height > 1 && search_height < 2000 ? search_height : 200.f;
++    // No immediate landing: a navmesh hit at an unvisited block is found before its colliders stream in,
++    // and a player placed there falls and is moved by the game. Tick() lands once the block is loaded.
+     Vec3 sampled = target;
+-    if (Sample(m, target, has_height, search, true, sampled)) {
+-        mover.Place(m, player, Landing(target, sampled, has_height, true));
+-        landed_ = true;
+-        return;
+-    }
+     AcquireChecks(m, mover, hold);
+     try {
+         float hold_y{};
+@@ -375,6 +396,8 @@ void GroundTeleporter::Start(const Managed& m, const Mover& mover, PositionHold&
+         transfer_.has_height = has_height;
+         transfer_.search_height = search;
+         transfer_.started = GetTickCount64();
++        const float wait = std::isfinite(load_seconds) ? std::clamp(load_seconds, 0.f, 60.f) : 0.f;
++        transfer_.deadline = transfer_.started + static_cast<std::uint64_t>(wait * 1000.f);
+         transfer_.frame = 0;
+         transfer_.active = true;
+         mover.Place(m, player, transfer_.hold);
+@@ -396,7 +419,11 @@ void GroundTeleporter::Tick(const Managed& m, const Mover& mover, PositionHold&
+         if (!transfer_.active) return;
+         const auto player = mover.Controlled(m);
+         Vec3 sampled = transfer_.target;
+-        if (GetTickCount64() - transfer_.started > 3500) {
++        const auto now = GetTickCount64();
++        const bool loaded = CollidersLoaded(m, transfer_.hold);
++        // Once loaded, ground that the samples still cannot find (water, open air) keeps Kibo's 3.5 s window.
++        if (loaded) transfer_.deadline = std::min(transfer_.deadline, now + 3500);
++        if (now >= transfer_.deadline) {
+             Vec3 probe = transfer_.target;
+             if (!transfer_.has_height) probe.y = transfer_.hold.y;  // Kibo 0x70A30 probes from the hold height.
+             if (Sample(m, probe, transfer_.has_height, transfer_.search_height, false, sampled)) {
+@@ -409,9 +436,9 @@ void GroundTeleporter::Tick(const Managed& m, const Mover& mover, PositionHold&
+             return;
+         }
+         ++transfer_.frame;
+-        if (transfer_.frame % 3 == 0 &&
++        if (loaded && transfer_.frame % 3 == 0 &&
+             Sample(m, transfer_.target, transfer_.has_height, transfer_.search_height, true, sampled)) {
+-            mover.Place(m, player, Landing(transfer_.target, sampled, transfer_.has_height, false));
++            mover.Place(m, player, Landing(transfer_.target, sampled, transfer_.has_height));
+             landed_ = true;
+             RestoreChecks(m, hold);
+             return;
+diff --git a/plugins/RouteCapture/locales/zh-CN.json b/plugins/RouteCapture/locales/zh-CN.json
+index fb60de7..762e4ed 100644
+--- a/plugins/RouteCapture/locales/zh-CN.json
++++ b/plugins/RouteCapture/locales/zh-CN.json
+@@ -7,7 +7,7 @@
+     "window.title": "路线捕捉",
+     "points.empty": "目录里没有这张地图的奇波刷新点",
+     "status.arrived": "已到达目标点",
+-    "status.goto_timeout": "传送超时，已停止捕捉",
++    "status.goto_timeout": "传送等待超时，重新检查站点",
+     "error.bad_target": "目标坐标无效",
+     "status.goto": "前往目标 {0}, {1}, {2}",
+     "status.rescan": "点位已走完，重新扫描",
+@@ -52,6 +52,7 @@
+     "group.search": "搜索与传送",
+     "set.radius": "搜索半径（米）",
+     "set.tp_delay": "传送后等待（秒）",
++    "set.tp_load_seconds": "目标区域加载最长等待（秒）",
+     "set.cap_delay": "两次捕捉间隔（秒）",
+     "set.wait_seconds": "协议回包超时（秒）",
+     "set.skip_air": "跳过空中奇波（高度差超过 12 米）",
+@@ -238,6 +239,7 @@
+     "action.probe_release": "诊断放生界面",
+     "targets.export": "导出目标名单",
+     "targets.import": "导入目标名单",
++    "set.shiny_prismatic": "普通闪光优先使用幻彩的星结卡（实验性功能，开发者脸黑没办法测试，出现损失概不负责）",
+     "set.ball_list": "允许的星结卡 ID（留空使用勾选项）",
+     "set.spot_kill_hits": "定点击杀命中次数",
+     "set.spot_kill_radius": "定点击杀半径（米）",
+@@ -274,6 +276,13 @@
+     "status.capture_limit": "本次已捕捉 {0} 只，达到上限 {1}，已停止",
+     "log.capture_failed": "捕捉失败：{0}（{1}）",
+     "log.upkeep_failed": "放生或制卡出错：{0}",
++    "log.spot_dead": "第 {0} 个点连续 3 轮没有目标，之后跳过",
++    "log.spot_unreached": "第 {0}/{1} 个点传送 {2} 次都没到位（相差 {3} 米），跳过",
++    "log.spot_precheck": "第 {0} 个点附近没有活着的目标，不传送",
++    "log.spot_others": "第 {0} 个点附近只有非名单奇波（{1}），前往下一站",
++    "log.spot_empty": "第 {0} 个点等了 {1} 秒没有名单奇波，跳过",
++    "log.round_done": "本轮结束，{0} 秒后开始下一轮",
++    "log.list_no_points": "当前地图没有名单内奇波的刷新点（{0}）",
+     "release.timeout": "放生请求没有回应，稍后重试",
+     "release.kept": "保留 {0}：{1}",
+     "release.resync": "有 {0} 只奇波不是本次捕捉的，新入库的奇波已全部保留，这一轮不放生",
+@@ -289,6 +298,19 @@
+     "craft.unavailable": "这种星结卡不能快速生产，自动制卡跳过",
+     "craft.locked": "这种星结卡的配方还没解锁，自动制卡跳过",
+     "craft.materials": "星结卡材料不足，自动制卡暂停",
+-    "craft.started": "星结卡剩 {0} 张，少于 {1}，开始制作 {2} 张"
++    "craft.started": "星结卡剩 {0} 张，少于 {1}，开始制作 {2} 张",
++    "set.tp_retries": "每个站点最多传送次数（没到位就重传）",
++    "set.tp_retry_gap": "重新传送前等待（秒）",
++    "set.small_window": "捕捉时切换为 800×600 窗口",
++    "overview.kill_names": "各奇波击杀数：{0}",
++    "log.spot_progress": "已传送点位 {0}/{1}，本轮击杀目标奇波 {2} 只，接下来传送 {3}/{1}",
++    "log.spot_progress_skip": "已跳过点位 {0}/{1}，本轮击杀目标奇波 {2} 只，接下来传送 {3}/{1}",
++    "log.spot_progress_last": "已传送点位 {0}/{1}（本轮最后一个），本轮击杀目标奇波 {2} 只",
++    "log.spot_progress_last_skip": "已跳过点位 {0}/{1}（本轮最后一个），本轮击杀目标奇波 {2} 只",
++    "log.spot_retry": "检测到与点位 {0}/{1} 相差 {2} 米，第 {3} 次重新传送",
++    "log.spot_arrived": "到达第 {0}/{1} 个点，等待奇波载入",
++    "log.round_kills": "本轮击杀目标奇波 {0} 只：{1}",
++    "log.round_kills_none": "本轮击杀目标奇波 {0} 只",
++    "log.killed": "已击杀：{0}（这种已杀 {1} 只，累计 {2} 只）"
+   }
+ }
+diff --git a/plugins/RouteCapture/locales/zh-TW.json b/plugins/RouteCapture/locales/zh-TW.json
+index 6bacaca..236b2c6 100644
+--- a/plugins/RouteCapture/locales/zh-TW.json
++++ b/plugins/RouteCapture/locales/zh-TW.json
+@@ -7,7 +7,7 @@
+     "window.title": "路線捕捉",
+     "points.empty": "目錄裡沒有這張地圖的奇波重生點",
+     "status.arrived": "已到達目標點",
+-    "status.goto_timeout": "傳送逾時，已停止捕捉",
++    "status.goto_timeout": "傳送等待逾時，重新檢查站點",
+     "error.bad_target": "目標座標無效",
+     "status.goto": "前往目標 {0}, {1}, {2}",
+     "status.rescan": "點位已走完，重新掃描",
+@@ -52,6 +52,7 @@
+     "group.search": "搜尋與傳送",
+     "set.radius": "搜尋半徑（公尺）",
+     "set.tp_delay": "傳送後等待（秒）",
++    "set.tp_load_seconds": "目標區域載入最長等待（秒）",
+     "set.cap_delay": "兩次捕捉間隔（秒）",
+     "set.wait_seconds": "協議回覆封包逾時（秒）",
+     "set.skip_air": "跳過空中奇波（高度差超過 12 米）",
+@@ -238,6 +239,7 @@
+     "action.probe_release": "診斷放生介面",
+     "targets.export": "導出目標名單",
+     "targets.import": "匯入目標名單",
++    "set.shiny_prismatic": "普通閃光優先使用幻彩的星結卡（實驗性功能，開發者臉黑沒辦法測試，出現損失概不負責）",
+     "set.ball_list": "允許的星結卡 ID（留空使用勾選項）",
+     "set.spot_kill_hits": "定點擊殺命中次數",
+     "set.spot_kill_radius": "定點擊殺半徑（公尺）",
+@@ -274,6 +276,13 @@
+     "status.capture_limit": "本次已捕捉 {0} 隻，達到上限 {1}，已停止",
+     "log.capture_failed": "捕捉失敗：{0}（{1}）",
+     "log.upkeep_failed": "放生或製卡出錯：{0}",
++    "log.spot_dead": "第 {0} 個點連續 3 輪沒有目標，之後跳過",
++    "log.spot_unreached": "第 {0}/{1} 個點傳送 {2} 次都沒到位（相差 {3} 公尺），跳過",
++    "log.spot_precheck": "第 {0} 個點附近沒有活著的目標，不傳送",
++    "log.spot_others": "第 {0} 個點附近只有非名單奇波（{1}），前往下一站",
++    "log.spot_empty": "第 {0} 個點等了 {1} 秒沒有名單奇波，跳過",
++    "log.round_done": "本輪結束，{0} 秒後開始下一輪",
++    "log.list_no_points": "目前地圖沒有名單內奇波的重生點（{0}）",
+     "release.timeout": "放生請求沒有回應，稍後重試",
+     "release.kept": "保留 {0}：{1}",
+     "release.resync": "有 {0} 隻奇波不是本次捕捉的，新入庫的奇波已全部保留，這一輪不放生",
+@@ -289,6 +298,19 @@
+     "craft.unavailable": "這種星結卡不能快速生產，自動製卡跳過",
+     "craft.locked": "這種星結卡的配方還沒解鎖，自動製卡跳過",
+     "craft.materials": "星結卡材料不足，自動製卡暫停",
+-    "craft.started": "星結卡剩 {0} 張，少於 {1}，開始製作 {2} 張"
++    "craft.started": "星結卡剩 {0} 張，少於 {1}，開始製作 {2} 張",
++    "set.tp_retries": "每個站點最多傳送次數（沒到位就重傳）",
++    "set.tp_retry_gap": "重新傳送前等待（秒）",
++    "set.small_window": "捕捉時切換為 800×600 視窗",
++    "overview.kill_names": "各奇波擊殺數：{0}",
++    "log.spot_progress": "已傳送點位 {0}/{1}，本輪擊殺目標奇波 {2} 隻，接下來傳送 {3}/{1}",
++    "log.spot_progress_skip": "已跳過點位 {0}/{1}，本輪擊殺目標奇波 {2} 隻，接下來傳送 {3}/{1}",
++    "log.spot_progress_last": "已傳送點位 {0}/{1}（本輪最後一個），本輪擊殺目標奇波 {2} 隻",
++    "log.spot_progress_last_skip": "已跳過點位 {0}/{1}（本輪最後一個），本輪擊殺目標奇波 {2} 隻",
++    "log.spot_retry": "偵測到與點位 {0}/{1} 相差 {2} 公尺，第 {3} 次重新傳送",
++    "log.spot_arrived": "到達第 {0}/{1} 個點，等待奇波載入",
++    "log.round_kills": "本輪擊殺目標奇波 {0} 隻：{1}",
++    "log.round_kills_none": "本輪擊殺目標奇波 {0} 隻",
++    "log.killed": "已擊殺：{0}（這種已殺 {1} 隻，累計 {2} 隻）"
+   }
+ }
+diff --git a/plugins/RouteCapture/manifest.json b/plugins/RouteCapture/manifest.json
+index 950935e..566c42e 100644
+--- a/plugins/RouteCapture/manifest.json
++++ b/plugins/RouteCapture/manifest.json
+@@ -4,7 +4,7 @@
+   "name": "RouteCapture",
+   "author": "Sakuya",
+   "license": "AGPL-3.0-only",
+-  "version": "0.4.0",
++  "version": "0.4.4",
+   "description": "Kibo auto capture (near, whole map, unfilled dex and route modes) with a capture list and a kill list; plans route stops from the kibo spawn catalog (family, evolution line, element or whole map).",
+   "entry": "plugin.dll",
+   "api": {
+diff --git a/plugins/RouteCapture/native_route.hpp b/plugins/RouteCapture/native_route.hpp
+index 3bdf0a3..024eafc 100644
+--- a/plugins/RouteCapture/native_route.hpp
++++ b/plugins/RouteCapture/native_route.hpp
+@@ -30,6 +30,13 @@ class Engine final {
+     static constexpr auto kHandle = cabbird::plugins::native::kCaptureHandle;
+     static constexpr auto kWorld = cabbird::plugins::native::kCaptureWorld;
+     static constexpr auto kManager = cabbird::plugins::native::kCaptureManager;
++    // Same arrival rule as the teleport itself: it lands on the ground under the stop, so
++    // only the horizontal distance must match; enemy stops sit on ledges and in caves.
++    static constexpr double kArrive = 6, kArriveHeight = 80;
++    // Kibo this close to the player are already loaded, so a stop within it can be
++    // checked for live targets before teleporting there.
++    static constexpr double kLoadedReach = 45;
++    static constexpr std::size_t kRowLimit = 80;
+     struct Row : Creature { int dex{-1}; double distance{}; bool rare{}; };
+     struct Point { Vec3 position{}; std::string name; int pet{}, id{}; bool live{}; };
+     struct Flight {
+@@ -42,8 +49,10 @@ class Engine final {
+         std::vector<Vec3> stops; std::size_t index{};
+         std::vector<Spot> source;  // the recorded stops this round was built from
+         enum Phase { Travel, Settle, Capture, Finish } phase{Travel};
+-        Clock::time_point settle_until{}, next_submit{}, finish_at{}, landed{};
+-        bool release_done{}, craft_done{}, travelled{}, activity{};
++        Clock::time_point settle_until{}, next_submit{}, finish_at{}, landed{}, retry_at{};
++        bool release_done{}, craft_done{}, activity{}, reached{};
++        int tries{}, kills{};                  // teleports to the current stop; kills this round
++        std::map<std::string, int> killed;     // kills this round by kibo name
+     };
+ public:
+     void Bind(const cabbird::sdk::Localizer& text) noexcept { text_ = &text; upkeep_.Bind(text); }
+@@ -101,10 +110,12 @@ public:
+     bool Reset(Runtime& r, const Settings& settings) {
+         if (!Stop(r, settings)) return false;
+         Resume(); history_ = Json::array(); logs_ = Json::array(); teleport_log_ = Json::array();
+-        attempts_total_ = caught_total_ = failed_total_ = kill_total_ = teleport_total_ = 0; last_error_.clear();
++        attempts_total_ = caught_total_ = failed_total_ = kill_total_ = teleport_total_ = 0; last_error_.clear(); kill_names_.clear();
+         dex_.clear(); empty_stops_.clear(); rows_.clear(); return true;
+     }
+     [[nodiscard]] bool RewardMuting(Clock::time_point now) const noexcept { return upkeep_.Muting(now); }
++    // Log lines added since the last call, for the host log.
++    std::vector<std::string> TakeNotes() { return std::exchange(notes_, {}); }
+     void Refresh(Runtime& r) { ResetScan(r); rows_.clear(); next_scan_ = {}; next_cards_ = {}; dex_.clear(); }
+     void Enabled() noexcept { check_storage_ = true; run_caught_ = 0; upkeep_.Restart(); }
+     void TaskFinished(std::chrono::duration<double> elapsed) {
+@@ -214,6 +225,12 @@ public:
+                 if (!wait_pending_) { wait_pending_=true; return Travel({float(wait.x),float(wait.y),float(wait.z)},now,s.tpDelay); }
+                 return "busy|" + T("lua.message_136", "Going to the standby point");
+             }
++            if (std::none_of(points_.begin(), points_.end(), [&](const Point& p) { return Named(s.targets, p.name, p.pet); })) {
++                std::string names;
++                for (const auto& name : s.targets) { if (!names.empty()) names += ", "; names += name; }
++                Note(F("log.list_no_points", "No spawn point on this map matches the list ({0})", {names}));
++                return RoundDone(s, now, 60);
++            }
+             return RoundDone(s, now, points_.empty() ? 60 : -1);
+         }
+         return RoundDone(s, now, points_.empty() ? 60 : -1);
+@@ -275,7 +292,7 @@ public:
+         return {{"ready",true},{"target",std::move(target)},{"near",std::move(nearby)},{"pointList",std::move(points)},
+             {"balls",std::move(balls)},{"ball",ball},{"ballCount",CardCount(r,ball)},
+             {"history",history_},{"log",logs_},{"tpLog",teleport_log_},{"specialRecords",special_records_},
+-            {"killCount",kill_total_},{"tpCount",teleport_total_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
++            {"killCount",kill_total_},{"killNames",kill_names_},{"tpCount",teleport_total_},{"stats",{{"attempt",attempts_total_},{"ok",caught_total_},{"fail",failed_total_},{"last",last_error_}}}};
+     }
+     std::string LivePoints() const {
+         std::string out;
+@@ -295,8 +312,53 @@ private:
+     std::string F(std::string_view key,std::string_view english,std::initializer_list<std::string> arguments)const{
+         std::vector<std::string_view> values;for(const auto& arg:arguments)values.push_back(arg);return text_->Format(key,english,values);
+     }
+-    void Note(std::string text){logs_.insert(logs_.begin(),std::move(text));if(logs_.size()>120)logs_.erase(logs_.end()-1);}
++    void Note(std::string text){
++        text=TimeText()+" "+text;notes_.push_back(text);
++        logs_.insert(logs_.begin(),std::move(text));if(logs_.size()>120)logs_.erase(logs_.end()-1);
++    }
+     static double Squared(Vec3 a,Vec3 b){const double x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;return x*x+y*y+z*z;}
++    bool AtStop(Vec3 stop)const{const double x=origin_.x-stop.x,z=origin_.z-stop.z;return x*x+z*z<=kArrive*kArrive&&std::abs(origin_.y-stop.y)<=kArriveHeight;}
++    static bool Alive(const Row& row){return row.hp>0||row.totalHp<=0;}
++    // What a stop would capture, kill or protect.
++    bool SpotTarget(const Row& row,const Settings& s)const{
++        if(Blocked(row,s)||!Alive(row))return false;
++        if(Protected(row))return !RecordOnly(row,s);
++        if(row.hostile&&KillListed(row,s))return true;
++        return mode_!=6&&row.petId>0&&CaptureListed(row,s);
++    }
++    // rows_ was scanned here and reaches past `reach`, so it shows every kibo within it.
++    bool RowsCover(double reach)const{
++        return Squared(rows_origin_,origin_)<=kArrive*kArrive&&(rows_.size()<kRowLimit||rows_.back().distance>=reach);
++    }
++    std::string NearbyNames(double radius)const{
++        std::string out;unsigned count{};
++        for(const auto& row:rows_){if(row.distance>radius||!Alive(row)||out.find(row.name)!=out.npos)continue;
++            if(++count>6)break;if(!out.empty())out+=", ";out+=row.name;}
++        return out;
++    }
++    std::string NextStop(Round& round){
++        if(round.index<round.stops.size()){
++            const auto total=std::to_string(round.stops.size()),done=std::to_string(round.index+1);
++            const auto kills=std::to_string(round.kills);const auto went=round.tries>0||round.reached;
++            Note(round.index+1<round.stops.size()?
++                (went?F("log.spot_progress","Teleported to stop {0}/{1}; {2} listed kibo killed this round; next stop {3}/{1}",{done,total,kills,std::to_string(round.index+2)}):
++                      F("log.spot_progress_skip","Skipped stop {0}/{1}; {2} listed kibo killed this round; next stop {3}/{1}",{done,total,kills,std::to_string(round.index+2)})):
++                (went?F("log.spot_progress_last","Teleported to stop {0}/{1}, the last one; {2} listed kibo killed this round",{done,total,kills}):
++                      F("log.spot_progress_last_skip","Skipped stop {0}/{1}, the last one; {2} listed kibo killed this round",{done,total,kills})));
++        }
++        ++round.index;round.phase=Round::Travel;round.tries=0;round.retry_at={};round.reached=false;return "busy";
++    }
++    void CountKill(const std::string& name){
++        ++kill_total_;const auto species=++kill_names_[name];
++        if(round_){++round_->kills;++round_->killed[name];}
++        Note(F("log.killed","Killed {0} ({1} of this kibo, {2} in all)",{name,std::to_string(species),std::to_string(kill_total_)}));
++    }
++    static std::string KillSummary(const std::map<std::string,int>& killed){
++        std::vector<std::pair<int,std::string>> rows;for(const auto& [name,count]:killed)rows.emplace_back(count,name);
++        std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.first>b.first;});
++        std::string out;for(const auto& [count,name]:rows)out+=(out.empty()?"":", ")+name+" x"+std::to_string(count);
++        return out;
++    }
+     static bool NameMatch(const std::vector<std::string>& names,std::string_view name){return std::any_of(names.begin(),names.end(),[&](const auto& item){return !item.empty()&&name.find(item)!=name.npos;});}
+     bool Named(const std::vector<std::string>& list,std::string_view name,int pet)const {
+         if(NameMatch(list,name))return true;
+@@ -399,6 +461,8 @@ private:
+     std::uint32_t PickBall(Runtime& r,const Settings& s,const Row* row,bool display=false){
+         RefreshCards(r,s);
+         const auto allowed=[&](std::uint32_t id){return id&&(allowed_.empty()||allowed_.contains(id))&&(display||id!=1000091||(row&&(row->specialType==2||row->specialType==3||row->specialType==5)));};
++        // Plain shiny only (not shiny color variant or shiny astral): the prismatic card first while in stock.
++        if(s.shinyPrismatic&&row&&row->specialType==2&&allowed(1000091)&&CardCount(r,1000091)>0)return 1000091;
+         if(allowed(s.ball))return s.ball;
+         auto* manager=cabbird::plugins::native::CaptureManager(r);
+         const auto current=manager?r.Value<std::uint32_t>(r.Invoke(r.Method(kManager,"GetCurrentCatchBallId","System.UInt32"),manager)):0;
+@@ -439,12 +503,12 @@ private:
+             if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);}scan_rows_.push_back(std::move(row));
+         }
+         if(scan_index_<static_cast<std::size_t>(count))return;
+-        if(!dex_index_){std::stable_sort(scan_rows_.begin(),scan_rows_.end(),[](const Row& a,const Row& b){return a.distance<b.distance;});if(scan_rows_.size()>80)scan_rows_.resize(80);}
++        if(!dex_index_){std::stable_sort(scan_rows_.begin(),scan_rows_.end(),[](const Row& a,const Row& b){return a.distance<b.distance;});if(scan_rows_.size()>kRowLimit)scan_rows_.resize(kRowLimit);}
+         for(unsigned budget{};dex_index_<scan_rows_.size()&&budget<batch;++budget,++dex_index_){
+             auto& row=scan_rows_[dex_index_];row.dex=LookupDex(r,row.petId,false);
+         }
+         if(dex_index_<scan_rows_.size())return;
+-        rows_=std::move(scan_rows_);live_points_=std::move(scan_points_);rows_started_=scan_started_;ResetScan(r);
++        rows_=std::move(scan_rows_);live_points_=std::move(scan_points_);rows_started_=scan_started_;rows_origin_=scan_origin_;ResetScan(r);
+         next_scan_=now+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(std::clamp(s.scanGapSeconds,.2f,10.f)));
+     }
+     void BuildPoints(const Settings& s,const azur::KiboCatalog& catalog){
+@@ -563,8 +627,10 @@ private:
+         if(job.world!=world_||cabbird::plugins::native::CaptureWorldId(r)!=job.world){kill_.reset();kill_queue_.clear();return "idle";}
+         auto current=cabbird::plugins::native::ReadCaptureCreature(r,cabbird::plugins::native::CaptureHandleOf(r,job.row.entityId));
+         if(!current||current->uuid!=job.row.uuid){
+-            if(!current&&!job.weaken)++kill_total_;visited_.insert(job.row.uuid);kill_.reset();next_scan_={};return "idle";
++            if(!current&&!job.weaken)CountKill(job.row.name);visited_.insert(job.row.uuid);kill_.reset();next_scan_={};return "idle";
+         }
++        // The kill was queued from a scan; a special type showing up since then still wins: stop and let the next scan capture it.
++        if(!job.weaken&&current->specialType){kill_.reset();next_scan_={};return "idle";}
+         if(job.weaken&&current->catchable){Row row=job.row;static_cast<Creature&>(row)=*current;kill_.reset();target_=row;return Submit(r,s,row,now);}
+         if(job.weaken&&current->totalHp>0&&100*current->hp/current->totalHp<=s.hpPercent){
+             visited_.insert(current->uuid);kill_.reset();return "ERR|"+T("lua.message_117","Target HP is below the weakening threshold but still not catchable; skipping");
+@@ -574,7 +640,7 @@ private:
+         const auto hits=job.weaken?1:std::clamp(mode_==5||mode_==6?s.spotKillHits:s.killHits,1,64);
+         const auto result=aura_.HitTarget(r.Api(),job.row.entityId,job.row.uuid,job.weaken,static_cast<std::uint32_t>(hits));
+         cabbird::plugins::native::Require(result.error.empty(),result.error);
+-        if(result.kills){++kill_total_;visited_.insert(job.row.uuid);kill_.reset();next_scan_={};return "idle";}
++        if(result.kills){CountKill(job.row.name);visited_.insert(job.row.uuid);kill_.reset();next_scan_={};return "idle";}
+         return "busy|"+F("lua.message_072","Killing {0} (attempt {1})",{job.row.name,std::to_string(job.hits)});
+     }
+     std::string SpotTick(Runtime& r,const Settings& s,Clock::time_point now){
+@@ -602,13 +668,39 @@ private:
+             if(!round.craft_done){round.craft_done=true;if(s.autoCraft&&!QuickCraft(s)&&CardCount(r,PickBall(r,s,nullptr,true))<s.craftThreshold)return "craft|";}
+             return RoundDone(s,now,-1);
+         }
+-        const auto stop=round.stops[round.index];const auto key=PointKey(stop);
++        const auto stop=round.stops[round.index];const auto key=PointKey(stop);const auto number=std::to_string(round.index+1);
++        const double radius=mode_==6?s.spotKillRadius:s.spotRadius;
+         if(round.phase==Round::Travel){
+-            if(empty_stops_[key]>=3&&mode_!=6){++round.index;return "busy";}
+-            if(Squared(origin_,stop)>6*6){
+-                if(!round.travelled){round.travelled=true;return Travel(stop,now,s.tpDelay);}
+-                ++round.index;round.travelled=false;return "busy";
++            if(empty_stops_[key]>=3&&mode_!=6){
++                if(empty_stops_[key]==3){empty_stops_[key]=4;Note(F("log.spot_dead","Stop {0} had no target for 3 rounds; skipping it from now on",{number}));}
++                return NextStop(round);
+             }
++            if(!AtStop(stop)){
++                const auto total=std::to_string(round.stops.size());
++                const double dx=origin_.x-stop.x,dz=origin_.z-stop.z;const auto away=std::to_string(std::lround(std::sqrt(dx*dx+dz*dz)));
++                if(round.tries>=std::clamp(s.tpRetries,1,100)){
++                    Note(F("log.spot_unreached","Stop {0}/{1} was not reached after {2} teleports ({3} m away); skipped",
++                        {number,total,std::to_string(round.tries),away}));
++                    return NextStop(round);
++                }
++                if(round.tries>0){
++                    // Not there yet: teleport again after the adjustable pause.
++                    if(round.retry_at==Clock::time_point{})
++                        round.retry_at=now+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(std::clamp(s.tpRetryGap,0.f,15.f)));
++                    if(now<round.retry_at)return "busy";
++                    Note(F("log.spot_retry","Stop {0}/{1} is {2} m away; teleporting again ({3})",{number,total,away,std::to_string(round.tries)}));
++                }else{
++                    const double reach=std::sqrt(Squared(origin_,stop))+radius;
++                    if(reach<=kLoadedReach&&RowsCover(reach)&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){
++                            return Squared(row.position,stop)<=radius*radius&&SpotTarget(row,s);})){
++                        Note(F("log.spot_precheck","Stop {0} has no live target; not teleporting",{number}));
++                        return NextStop(round);
++                    }
++                }
++                ++round.tries;round.retry_at={};return Travel(stop,now,s.tpDelay);
++            }
++            round.reached=true;round.tries=0;
++            Note(F("log.spot_arrived","Arrived at stop {0}/{1}; waiting for kibo to load",{number,std::to_string(round.stops.size())}));
+             if(round_started_==Clock::time_point{})round_started_=now;
+             // Kibo load after landing: only a scan begun after the landing time may kill or capture them.
+             const auto land=std::chrono::duration<float>(std::clamp(s.spotLandSeconds,0.f,15.f));
+@@ -622,7 +714,6 @@ private:
+         if(!kill_queue_.empty()){auto row=kill_queue_.front();kill_queue_.pop_front();return StartKill(row,s,now);}
+         unsigned queued{};
+         for(auto& row:rows_){
+-            const auto radius=mode_==6?s.spotKillRadius:s.spotRadius;
+             if(row.distance>radius||Blocked(row,s))continue;
+             if(!row.specialType&&!landed)continue;
+             if(Protected(row)){if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);continue;}}
+@@ -640,14 +731,32 @@ private:
+         if(!kill_queue_.empty()){auto row=kill_queue_.front();kill_queue_.pop_front();return StartKill(row,s,now);}
+         if(!flights_.empty())return "busy|"+F("lua.message_094","Stop {0}: waiting for {1} capture results",{std::to_string(round.index+1),std::to_string(flights_.size())});
+         if(round.phase==Round::Capture&&now<next_capture_)return "busy";
+-        if(now<round.settle_until||!landed)return "busy|"+F("lua.message_092","Loading stop {0} ({1}s)",{std::to_string(round.index+1),std::to_string(std::max<std::int64_t>(0,std::chrono::duration_cast<std::chrono::seconds>(round.settle_until-now).count()))});
++        // A scan begun after landing shows what this stop holds: leave once its targets are
++        // handled, or at once when only unlisted kibo have loaded.
++        if(landed&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){return row.distance<=radius&&SpotTarget(row,s);})){
++            if(round.activity){empty_stops_[key]=0;return NextStop(round);}
++            const auto nearby=NearbyNames(radius);
++            if(!nearby.empty()){
++                ++empty_stops_[key];
++                Note(F("log.spot_others","Stop {0} has only unlisted kibo ({1}); going on",{number,nearby}));
++                return NextStop(round);
++            }
++        }
++        if(now<round.settle_until||!landed)return "busy|"+F("lua.message_092","Loading stop {0} ({1}s)",{number,std::to_string(std::max<std::int64_t>(0,std::chrono::duration_cast<std::chrono::seconds>(round.settle_until-now).count()))});
++        if(!round.activity)Note(F("log.spot_empty","Stop {0} had no listed kibo after {1} s; skipped",{number,std::to_string(s.spotSettleSeconds)}));
+         empty_stops_[key]=round.activity?0:empty_stops_[key]+1;
+-        ++round.index;round.phase=Round::Travel;round.travelled=false;return "busy";
++        return NextStop(round);
+     }
+     std::string RoundDone(const Settings& s,Clock::time_point now,int forced){
+         const auto start=round_started_==Clock::time_point{}?now:round_started_;
+         const auto seconds=forced>=0?forced:std::max<std::int64_t>(0,std::chrono::duration_cast<std::chrono::seconds>(start+std::chrono::seconds(s.respawnSeconds)-now).count());
++        if(forced<0&&round_){
++            const auto summary=KillSummary(round_->killed);
++            Note(summary.empty()?F("log.round_kills_none","{0} listed kibo killed this round",{std::to_string(round_->kills)}):
++                F("log.round_kills","{0} listed kibo killed this round: {1}",{std::to_string(round_->kills),summary}));
++        }
+         round_.reset();round_started_={};visited_.clear();visited_points_.clear();attempts_.clear();wait_pending_=wait_reached_=false;
++        if(forced<0)Note(F("log.round_done","Round finished; next round in {0} s",{std::to_string(seconds)}));
+         return "wait|"+std::to_string(seconds)+"|"+(forced>=0?
+             T("lua.message_137","No listed stops found; retrying in 60 seconds"):
+             T("status.round_finished","Round finished; waiting for respawn"));
+@@ -666,7 +775,7 @@ private:
+     Transaction transactions_;
+     route_capture::Upkeep upkeep_;
+     std::map<int,bool> rare_;std::uint32_t rare_rarity_{};std::uint64_t run_caught_{};std::string upkeep_error_;
+-    Clock::time_point scan_started_{},rows_started_{};
++    Clock::time_point scan_started_{},rows_started_{};Vec3 rows_origin_{};std::vector<std::string> notes_;
+     int world_{},mode_{},registry_{},points_skip_boss_{-1};Vec3 origin_{},scan_origin_{};
+     CabbirdIl2CppGCHandleV1 scan_{};std::size_t scan_index_{},dex_index_{};
+     std::vector<Row> scan_rows_,rows_;std::vector<Point> points_,scan_points_,live_points_;
+@@ -674,7 +783,7 @@ private:
+     std::optional<Round> round_;
+     std::vector<Flight> flights_;std::uint64_t next_token_{};
+     std::set<std::uint64_t> visited_;std::set<int> visited_points_;std::map<std::uint64_t,int> attempts_;
+-    std::map<std::string,int> empty_stops_;std::set<std::pair<int,std::uint64_t>> recorded_;std::map<int,int> dex_;
++    std::map<std::string,int> empty_stops_,kill_names_;std::set<std::pair<int,std::uint64_t>> recorded_;std::map<int,int> dex_;
+     std::map<int,std::vector<std::string>> aliases_;bool aliases_ready_{};
+     std::vector<int> localized_species_;std::size_t localized_index_{};
+     std::map<std::uint32_t,int> cards_;std::set<std::uint32_t> allowed_;std::string card_signature_;std::uint32_t card_override_{},allowed_bits_{};
+diff --git a/plugins/RouteCapture/settings.hpp b/plugins/RouteCapture/settings.hpp
+index 3afca4c..dd8ca15 100644
+--- a/plugins/RouteCapture/settings.hpp
++++ b/plugins/RouteCapture/settings.hpp
+@@ -28,7 +28,12 @@ struct Settings {
+     int allowUnknown{1};
+     std::uint32_t ball{0};          // 0 = automatic
+     std::uint32_t allowedBalls{0};  // bit i = kCardIds[i]; 0 = every card
++    int shinyPrismatic{0};          // plain shiny kibo: prismatic card first while in stock
+     float tpDelay{1.5f};
++    float tpLoadSeconds{8.f};  // teleport: longest hold above the target while its colliders load
++    int tpRetries{3};          // route stop: teleports until the player is there
++    float tpRetryGap{1.f};     // route stop: pause before teleporting again (s)
++    int smallWindow{0};        // windowed 800 x 600 while capturing, the previous mode back afterwards
+     float capDelay{3.f};
+     int skipAir{0};
+     int skipBoss{1};
+@@ -96,7 +101,12 @@ void VisitSettings(Self& settings, Visitor&& field) {
+     field("allowUnknown", settings.allowUnknown);
+     field("ball", settings.ball);
+     field("allowedBalls", settings.allowedBalls);
++    field("shinyPrismatic", settings.shinyPrismatic);
+     field("tpDelay", settings.tpDelay);
++    field("tpLoadSeconds", settings.tpLoadSeconds);
++    field("tpRetries", settings.tpRetries);
++    field("tpRetryGap", settings.tpRetryGap);
++    field("smallWindow", settings.smallWindow);
+     field("capDelay", settings.capDelay);
+     field("skipAir", settings.skipAir);
+     field("skipBoss", settings.skipBoss);
