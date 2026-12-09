@@ -1,4 +1,4 @@
-// Keep One HP -- hold every hostile monster at one drop of HP so nothing dies.
+// Keep One HP -- hold monsters at one drop of HP so nothing dies.
 //
 // The floor is the game's own HP lock (AliveProperty.AddLockHpData), the same
 // mechanism the built-in kill aura uses to keep a target alive. Because the lock
@@ -16,6 +16,7 @@
 #include "cabbird/sdk/cpp.hpp"
 #include "cabbird/sdk/localization.hpp"
 #include "cabbird/sdk/services/il2cpp.h"
+#include "cabbird/sdk/services/platform.h"
 
 #include <algorithm>
 #include <atomic>
@@ -39,9 +40,11 @@ using Runtime = cabbird::plugins::native::Runtime;
 using Clock = std::chrono::steady_clock;
 
 constexpr auto kSettingsId = "keep-one-hp-settings";
-// Every field except `enabled` is optional so a document written by the first
-// release keeps loading after the filter and interval settings were added.
-constexpr const char* kSchema = R"({"type":"object","additionalProperties":false,"required":["enabled"],"properties":{"enabled":{"type":"boolean"},"interval":{"type":"integer","minimum":10,"maximum":5000},"excludeBoss":{"type":"boolean"},"onlyFlash":{"type":"boolean"},"onlyColor":{"type":"boolean"},"onlyColorful":{"type":"boolean"}}})";
+// Every field except `enabled` is optional so a document written by an earlier
+// release keeps loading after the category switches and interval were added. The
+// excludeBoss/only* keys are accepted and ignored: they belonged to the earlier
+// negative filters and are dropped on the first save.
+constexpr const char* kSchema = R"({"type":"object","additionalProperties":false,"required":["enabled"],"properties":{"enabled":{"type":"boolean"},"interval":{"type":"integer","minimum":10,"maximum":5000},"boss":{"type":"boolean"},"rare":{"type":"boolean"},"normal":{"type":"boolean"},"excludeBoss":{"type":"boolean"},"onlyFlash":{"type":"boolean"},"onlyColor":{"type":"boolean"},"onlyColorful":{"type":"boolean"}}})";
 
 constexpr std::uint32_t kMinimumInterval = 10, kMaximumInterval = 5000, kDefaultInterval = 300;
 
@@ -62,28 +65,32 @@ constexpr const char* kInt = "System.Int32";
 
 // HP lock band in ten-thousandths of the maximum HP.
 constexpr std::int32_t kFloor = 1;
+// Bosses keep 5% of their maximum HP instead of the last unit.
+constexpr std::int32_t kBossFloor = 500;
 constexpr std::int32_t kCeiling = 10000;
+// Re-assert every lock this often: the game keeps a lock for only a few seconds.
+constexpr auto kRefreshInterval = std::chrono::milliseconds(700);
 
 struct Settings {
     int enabled{};
     std::uint32_t interval{kDefaultInterval};
-    int excludeBoss{};
-    int onlyFlash{};
-    int onlyColor{};
-    int onlyColorful{};
+    int boss{1};
+    int rare{1};
+    int normal{1};
     bool operator==(const Settings&) const = default;
 };
 
 // EMonsterSpecialType, resolved by name: Normal / Color / Flash / FlashAndColor /
 // Colorful / FlashAndColorful.
 struct Rarity {
-    std::int32_t color{}, flash{}, flash_color{}, colorful{}, flash_colorful{};
+    std::int32_t normal{}, color{}, flash{}, flash_color{}, colorful{}, flash_colorful{};
 };
 struct Held {
     std::int32_t entity{};
     std::int32_t version{};
     std::int32_t lock{};
     bool total{};
+    Clock::time_point asserted{};
 };
 struct State {
     std::map<std::int32_t, Held> held;
@@ -105,6 +112,7 @@ const CabbirdUiServiceV1* g_ui{};
 const CabbirdIl2CppServiceV2* g_il2cpp{};
 const CabbirdConfigServiceV1* g_config{};
 const CabbirdJsonServiceV1* g_json{};
+const CabbirdNotificationsServiceV1* g_notify{};
 cabbird::sdk::Localizer g_text;
 cabbird::sdk::ConfigSaveQueue g_save;
 cabbird::plugins::FeatureHotkeys g_hotkeys;
@@ -116,6 +124,7 @@ std::atomic_bool g_running{};
 std::atomic<std::uint32_t> g_locked{};
 std::atomic_bool g_failed{};
 bool g_applied{};
+bool g_reported_enabled{};
 Clock::time_point g_next_pass{};
 std::mutex g_status_mutex;
 std::string g_status;
@@ -148,6 +157,20 @@ struct JsonNode {
     ~JsonNode() { if (handle.id && g_json) static_cast<void>(g_json->release(g_json->user, handle)); }
 };
 
+// Reports a switch change, so a bound hotkey visibly proves it fired without the
+// window being open.
+void NotifyEnabled(bool enabled) {
+    if (!g_notify || !g_notify->post) return;
+    try {
+        const auto title = g_text.Text("notify.title", "Keep One HP");
+        const auto body = g_text.Text(enabled ? "notify.enabled" : "notify.disabled",
+            enabled ? "Lock is on" : "Lock is off");
+        CabbirdGenerationHandleV1 handle{};
+        static_cast<void>(g_notify->post(g_notify->user, CABBIRD_NOTIFICATION_V1_INFO,
+            StringView(title), StringView(body), 2000, &handle));
+    } catch (...) {}
+}
+
 // ---------------------------------------------------------------------------
 // Managed access (Game thread only, inside one with_runtime callback)
 // ---------------------------------------------------------------------------
@@ -174,6 +197,10 @@ Object* DataOf(Runtime& r, Object* handle) {
     return data;
 }
 
+bool EntityAlive(Runtime& r, Object* data, std::int32_t alive_state) {
+    return Get<std::int32_t>(r, data, "aliveState", kAliveState) == alive_state;
+}
+
 bool EntityDead(Runtime& r, std::int32_t entity) {
     auto value = entity;
     return r.Value<bool>(r.Invoke(
@@ -191,6 +218,7 @@ void ResolveEnums(Runtime& r, State& state) {
         state.kinds.insert(r.Enum(kEntityType, name));
     for (const char* name : {"Monster", "Monster2"})
         state.camps.insert(r.Enum(kCampType, name));
+    state.rarity.normal = r.Enum(kSpecialType, "Normal");
     state.rarity.color = r.Enum(kSpecialType, "Color");
     state.rarity.flash = r.Enum(kSpecialType, "Flash");
     state.rarity.flash_color = r.Enum(kSpecialType, "FlashAndColor");
@@ -199,17 +227,11 @@ void ResolveEnums(Runtime& r, State& state) {
     state.enums_ready = true;
 }
 
-// True when the selected variant filters accept this monster. An empty selection
-// means "lock every variant".
-bool VariantAllowed(const State& state, std::int32_t special, const Settings& settings) {
-    const bool any = settings.onlyFlash != 0 || settings.onlyColor != 0 || settings.onlyColorful != 0;
-    if (!any) return true;
-    const bool flash = special == state.rarity.flash || special == state.rarity.flash_color ||
-        special == state.rarity.flash_colorful;
-    const bool color = special == state.rarity.color || special == state.rarity.flash_color;
-    const bool colorful = special == state.rarity.colorful || special == state.rarity.flash_colorful;
-    return (settings.onlyFlash != 0 && flash) || (settings.onlyColor != 0 && color) ||
-        (settings.onlyColorful != 0 && colorful);
+// A boss is selected by the boss switch; every other hostile monster is selected
+// by whether it carries a rare variant or not.
+bool Wanted(const State& state, std::int32_t kind, std::int32_t special, const Settings& settings) {
+    if (kind == state.boss) return settings.boss != 0;
+    return special == state.rarity.normal ? settings.normal != 0 : settings.rare != 0;
 }
 
 void Unlock(Runtime& r, const Held& held) noexcept {
@@ -248,49 +270,67 @@ CabbirdStatusV1 CABBIRD_CALL LockPass(void* raw, const CabbirdIl2CppApiV2* api) 
                 if (!data) continue;
                 const auto kind = Get<std::int32_t>(r, data, "entityType", kEntityType);
                 if (state.kinds.count(kind) == 0) continue;
-                if (settings.excludeBoss != 0 && kind == state.boss) continue;
                 if (state.camps.count(Get<std::int32_t>(r, data, "campType", kCampType)) == 0) continue;
                 if (Get<std::int32_t>(r, data, "aliveState", kAliveState) != state.alive) continue;
-                // The variant getter is only touched while a variant filter is active,
-                // so a data class without it cannot silently stop the whole pass.
-                if (settings.onlyFlash != 0 || settings.onlyColor != 0 || settings.onlyColorful != 0) {
-                    std::int32_t special{};
-                    try {
-                        special = Get<std::int32_t>(r, data, "SpecialTypeParam", kSpecialType);
-                    } catch (...) {
-                        continue;
-                    }
-                    if (!VariantAllowed(state, special, settings)) continue;
+                std::int32_t special{};
+                try {
+                    special = Get<std::int32_t>(r, data, "SpecialTypeParam", kSpecialType);
+                } catch (...) {
+                    // Without the variant value the target cannot be classified; skip
+                    // it rather than locking something the user did not select.
+                    continue;
                 }
+                if (!Wanted(state, kind, special, settings)) continue;
                 const auto entity = Get<std::int32_t>(r, data, "entityId", kInt);
                 if (entity <= 0 || EntityDead(r, entity)) continue;
                 const auto version = Get<std::int32_t>(r, data, "version", kInt);
-                if (const auto found = state.held.find(entity);
-                    found != state.held.end() && found->second.version == version) {
-                    live.emplace(entity, found->second);
+                const auto now = Clock::now();
+                auto held = state.held.find(entity);
+                if (held != state.held.end() && held->second.version == version &&
+                    now - held->second.asserted < kRefreshInterval) {
+                    live.emplace(entity, held->second);
                     continue;
                 }
                 auto* property = Property(r, data, "aliveProperty", kAliveProperty);
                 if (!property) continue;
                 // A multi-bar enemy must be locked on its total HP; a bar lock would
                 // hold the first bar forever.
-                const bool total = Get<std::int32_t>(r, property, "hpCount", kInt) > 1;
-                auto lower = kFloor, upper = kCeiling;
+                const auto hp_bars = Get<std::int32_t>(r, property, "hpCount", kInt);
+                const bool total = hp_bars > 1;
+                // Release the previous floor first so a changed bar layout cannot
+                // leave two of them behind.
+                if (held != state.held.end()) Unlock(r, held->second);
+                const bool boss_target = kind == state.boss;
+                auto lower = boss_target ? kBossFloor : kFloor, upper = kCeiling;
                 bool lock_total = total;
                 const auto lock = r.Value<std::int32_t>(r.Invoke(
                     r.Method(ClassOf(r, property), "AddLockHpData", "System.Int32",
                         {kInt, kInt, "System.Boolean"}),
                     property, {&lower, &upper, &lock_total}));
-                live[entity] = {entity, version, lock, total};
+                live[entity] = {entity, version, lock, total, now};
             } catch (...) {
                 // One malformed target must not drop the whole pass.
             }
         }
 
+        // A target that left the monster list may still be alive -- an engaged boss
+        // is the common case -- so its lock is carried over instead of released.
         std::vector<Held> stale;
         for (const auto& [entity, held] : state.held) {
-            const auto found = live.find(entity);
-            if (found != live.end() && found->second.lock == held.lock) continue;
+            if (live.find(entity) != live.end()) continue;
+            bool alive = false;
+            try {
+                auto id = entity;
+                auto* handle = r.Invoke(r.Method(kManager, "GetEntity", kHandle, {kInt}, true), nullptr, {&id});
+                auto* data = DataOf(r, handle);
+                alive = data != nullptr && EntityAlive(r, data, state.alive) && !EntityDead(r, entity);
+            } catch (...) {
+                alive = false;
+            }
+            if (alive) {
+                live.emplace(entity, held);
+                continue;
+            }
             stale.push_back(held);
         }
         for (const auto& held : stale) Unlock(r, held);
@@ -332,10 +372,9 @@ void PersistLocked() {
     const std::string document =
         std::string("{\"enabled\":") + Toggle(g_settings.enabled != 0) +
         ",\"interval\":" + std::to_string(g_settings.interval) +
-        ",\"excludeBoss\":" + Toggle(g_settings.excludeBoss != 0) +
-        ",\"onlyFlash\":" + Toggle(g_settings.onlyFlash != 0) +
-        ",\"onlyColor\":" + Toggle(g_settings.onlyColor != 0) +
-        ",\"onlyColorful\":" + Toggle(g_settings.onlyColorful != 0) + "}";
+        ",\"boss\":" + Toggle(g_settings.boss != 0) +
+        ",\"rare\":" + Toggle(g_settings.rare != 0) +
+        ",\"normal\":" + Toggle(g_settings.normal != 0) + "}";
     if (!g_save.Queue(document))
         Publish("settings.queue-failed", "Settings could not be queued for saving.");
 }
@@ -379,10 +418,9 @@ void RestoreSettings() {
         target = value != 0 ? 1 : 0;
     };
     boolean("enabled", restored.enabled, true);
-    boolean("excludeBoss", restored.excludeBoss, false);
-    boolean("onlyFlash", restored.onlyFlash, false);
-    boolean("onlyColor", restored.onlyColor, false);
-    boolean("onlyColorful", restored.onlyColorful, false);
+    boolean("boss", restored.boss, false);
+    boolean("rare", restored.rare, false);
+    boolean("normal", restored.normal, false);
     JsonNode interval;
     const auto found = g_json->object_find(g_json->user, document.handle, StringView("interval"), &interval.handle);
     if (found.code == CABBIRD_STATUS_V1_OK) {
@@ -433,6 +471,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) 
         g_ui = services.Query<CabbirdUiServiceV1>(CABBIRD_UI_SERVICE_V1_ID).get();
         g_config = services.Query<CabbirdConfigServiceV1>(CABBIRD_CONFIG_SERVICE_V1_ID).get();
         g_json = services.Query<CabbirdJsonServiceV1>(CABBIRD_JSON_SERVICE_V1_ID).get();
+        g_notify = services.Query<CabbirdNotificationsServiceV1>(CABBIRD_NOTIFICATIONS_SERVICE_V1_ID).get();
         const auto il2cpp = Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
         g_il2cpp = il2cpp && il2cpp->struct_size >= sizeof(CabbirdIl2CppServiceV2) ? il2cpp.get() : nullptr;
         if (!g_core || g_core->struct_size < sizeof(*g_core) || !g_core->log ||
@@ -455,6 +494,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** context) 
         g_locked.store(0);
         g_failed.store(false);
         g_applied = false;
+        g_reported_enabled = false;
         g_next_pass = {};
         g_status.clear();
         CabbirdGenerationHandleV1 registration{};
@@ -501,6 +541,7 @@ void CABBIRD_CALL Unload(void*) {
         g_save.Reset();
         static_cast<void>(g_hotkeys.ReleaseHolds());
         g_core = nullptr; g_ui = nullptr; g_il2cpp = nullptr; g_config = nullptr; g_json = nullptr;
+        g_notify = nullptr;
         g_text = {};
         g_status.clear();
         g_state = {};
@@ -521,6 +562,11 @@ void CABBIRD_CALL Update(void*, double) {
             std::scoped_lock guard(g_lock);
             effective = g_effective;
         }
+        // Report every switch change once, whichever input produced it.
+        if (effective.enabled != (g_reported_enabled ? 1 : 0)) {
+            g_reported_enabled = effective.enabled != 0;
+            NotifyEnabled(g_reported_enabled);
+        }
         if (!effective.enabled) {
             if (g_applied) {
                 g_applied = false;
@@ -536,32 +582,6 @@ void CABBIRD_CALL Update(void*, double) {
         PassRequest request{&g_state, effective};
         static_cast<void>(g_il2cpp->with_runtime_v2(g_il2cpp->user, LockPass, &request));
     } catch (...) {}
-}
-
-void DrawSettings(const CabbirdUiServiceV1* ui, Settings& edited) {
-    const auto toggle = [&](const char* key, const char* fallback, int& value, const char* id) {
-        int state = value != 0 ? 1 : 0;
-        const auto text = g_text.Text(key, fallback) + "###" + id;
-        if (ui->checkbox(ui->user, StringView(text), &state)) value = state != 0 ? 1 : 0;
-    };
-    toggle("settings.enabled", "Enabled", edited.enabled, "keep-one-hp-enabled");
-
-    auto interval = edited.interval;
-    const auto interval_label = g_text.Text("settings.interval", "Refresh interval (ms)") + "###keep-one-hp-interval";
-    if (ui->input_uint32(ui->user, StringView(interval_label), &interval, 10, 100))
-        edited.interval = ClampInterval(interval);
-    const std::string_view interval_values[]{std::to_string(edited.interval)};
-    const auto interval_hint = g_text.Format("settings.interval-hint", "Range 10-5000 ms, current {0} ms",
-        interval_values);
-    ui->text(ui->user, StringView(interval_hint));
-
-    toggle("settings.exclude_boss", "Exclude bosses", edited.excludeBoss, "keep-one-hp-exclude-boss");
-
-    const auto only = g_text.Text("settings.only_variants", "Only these variants");
-    ui->text(ui->user, StringView(only));
-    toggle("settings.only_flash", "Flash", edited.onlyFlash, "keep-one-hp-only-flash");
-    toggle("settings.only_color", "Color", edited.onlyColor, "keep-one-hp-only-color");
-    toggle("settings.only_colorful", "Starry", edited.onlyColorful, "keep-one-hp-only-colorful");
 }
 
 void CABBIRD_CALL Draw(void*, const CabbirdUiServiceV1* ui) {
@@ -580,7 +600,38 @@ void CABBIRD_CALL Draw(void*, const CabbirdUiServiceV1* ui) {
             edited = g_settings;
         }
         const auto previous = edited;
-        DrawSettings(ui, edited);
+        const auto toggle = [&](const char* key, const char* fallback, int& value, const char* id) {
+            int state = value != 0 ? 1 : 0;
+            const auto text = g_text.Text(key, fallback) + "###" + id;
+            if (ui->checkbox(ui->user, StringView(text), &state)) value = state != 0 ? 1 : 0;
+        };
+        toggle("settings.enabled", "Enabled", edited.enabled, "keep-one-hp-enabled");
+
+        auto interval = edited.interval;
+        const auto interval_label =
+            g_text.Text("settings.interval", "Refresh interval (ms)") + "###keep-one-hp-interval";
+        if (ui->input_uint32(ui->user, StringView(interval_label), &interval, 10, 100))
+            edited.interval = ClampInterval(interval);
+        const std::string_view interval_values[]{std::to_string(edited.interval)};
+        const auto interval_hint = g_text.Format("settings.interval-hint", "Range 10-5000 ms, current {0} ms",
+            interval_values);
+        ui->text(ui->user, StringView(interval_hint));
+
+        toggle("settings.boss", "Keep bosses at about 5% HP", edited.boss, "keep-one-hp-boss");
+        const auto boss_note = g_text.Text("settings.boss-note",
+            "Boss units only stay locked for a few seconds; the reason is unknown");
+        ui->text(ui->user, StringView(boss_note));
+        toggle("settings.rare", "Keep rare / flash / color / starry Kibo at 1 HP", edited.rare,
+            "keep-one-hp-rare");
+        toggle("settings.normal", "Keep ordinary Kibo at 1 HP", edited.normal, "keep-one-hp-normal");
+
+        const std::string_view locked_values[]{std::to_string(g_locked.load())};
+        const auto locked = g_text.Format("status.locked", "Locked monsters: {0}", locked_values);
+        ui->text(ui->user, StringView(locked));
+        if (g_failed.load()) {
+            const auto failed = g_text.Text("status.failed-hint", "Lock pass failed, see the log");
+            ui->text(ui->user, StringView(failed));
+        }
         if (!(previous == edited)) {
             {
                 std::scoped_lock guard(g_lock);
@@ -588,13 +639,6 @@ void CABBIRD_CALL Draw(void*, const CabbirdUiServiceV1* ui) {
                 g_effective = edited;
             }
             Persist();
-        }
-        const std::string_view locked_values[]{std::to_string(g_locked.load())};
-        const auto locked = g_text.Format("status.locked", "Locked monsters: {0}", locked_values);
-        ui->text(ui->user, StringView(locked));
-        if (g_failed.load()) {
-            const auto failed = g_text.Text("status.failed-hint", "Lock pass failed, see the log");
-            ui->text(ui->user, StringView(failed));
         }
         g_hotkeys.Draw(ui);
     } catch (...) {}

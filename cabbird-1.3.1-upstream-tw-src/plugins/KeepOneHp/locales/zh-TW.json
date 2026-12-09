@@ -3,21 +3,22 @@
   "locale": "zh-TW",
   "messages": {
     "window.title": "保留一滴血",
-    "plugin.description": "用遊戲自帶的血量鎖把敵對怪物壓在最後一點血上，支援快捷鍵、可調刷新間隔與 BOSS/變體篩選",
+    "plugin.description": "用遊戲自帶的血量鎖把選中的怪物壓在最後一點血上，按 BOSS、稀有變體與普通奇波分別開關",
     "settings.enabled": "啟用",
     "settings.interval": "刷新間隔（毫秒）",
     "settings.interval-hint": "範圍 10–5000 毫秒，目前 {0} 毫秒",
-    "settings.exclude_boss": "排除 BOSS",
-    "settings.only_variants": "只鎖這些變體（都不勾選=全部變體）",
-    "settings.only_flash": "閃光奇波",
-    "settings.only_color": "異色奇波",
-    "settings.only_colorful": "星彩奇波",
+    "settings.boss": "保證 BOSS 保留約 5% 血量",
+    "settings.rare": "保證稀有/閃光/異色/星彩奇波只剩一滴血",
+    "settings.normal": "保證普通奇波只剩一滴血",
     "status.locked": "已鎖定的怪物：{0}",
     "status.failed": "鎖定流程失敗：{0}",
     "status.failed-hint": "鎖定流程失敗，詳情見日誌",
     "status.detail": "代碼 {0}：{1}",
     "settings.restore-failed": "無法恢復已儲存的設定：{0}",
     "settings.queue-failed": "無法將設定加入儲存佇列",
+    "notify.title": "保留一滴血",
+    "notify.enabled": "已開啟：鎖血生效",
+    "notify.disabled": "已關閉：鎖已全部解除",
     "hotkeys.toggle": "開關保留一滴血",
     "hotkeys.title": "快捷鍵",
     "hotkeys.listening": "按下按鍵",
@@ -30,6 +31,7 @@
     "hotkeys.super": "Win",
     "hotkeys.unbound": "未綁定",
     "hotkeys.mouse": "滑鼠 {0}",
-    "hotkeys.key-code": "按鍵 {0}"
+    "hotkeys.key-code": "按鍵 {0}",
+    "settings.boss-note": "BOSS 單位只能額外鎖血幾秒鐘，不知道為什麼"
   }
 }
