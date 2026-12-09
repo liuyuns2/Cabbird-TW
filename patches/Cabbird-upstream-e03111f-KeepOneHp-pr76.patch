@@ -1,8 +1,8 @@
 diff --git a/cmake/CabbirdBuiltinPlugins.cmake b/cmake/CabbirdBuiltinPlugins.cmake
-index 8d26c79..c85bab9 100644
+index b51addd..8d5fe9f 100644
 --- a/cmake/CabbirdBuiltinPlugins.cmake
 +++ b/cmake/CabbirdBuiltinPlugins.cmake
-@@ -279,6 +279,12 @@ cabbird_add_plugin(AlwaysCrit
+@@ -285,6 +285,12 @@ cabbird_add_plugin(AlwaysCrit
      PACKAGE_NAME AlwaysCrit)
  target_link_libraries(AlwaysCrit PRIVATE nlohmann_json::nlohmann_json)
  
@@ -16,7 +16,7 @@ index 8d26c79..c85bab9 100644
      # Shared precompiled header for in-tree builtin plugins (omitting <windows.h>
      # so plugins keep full control over Win32 header inclusion order).
 diff --git a/docs/user-guide/built-in-plugins.md b/docs/user-guide/built-in-plugins.md
-index 003dfa8..5de86b1 100644
+index 5363989..5ab1218 100644
 --- a/docs/user-guide/built-in-plugins.md
 +++ b/docs/user-guide/built-in-plugins.md
 @@ -43,6 +43,7 @@
