@@ -9,7 +9,7 @@
 
 **Cabbird 是《藍色星原：旅謠》的遊戲內插件平台**，用一個啟動器掛載多個插件，把各種輔助功能收在同一個中文選單裡。這裡是由 **liuyuns2** 維護的 **繁體中文（台灣用語）整合版**。**正式版（Latest）為本家線**，直接跟進上游 **CabbirdAP**（本版基於上游 release **`v1.3.1`**），內含 **38 個插件**（37 個來自上游 `main`，另加上游作者另行發佈的「家園奇波排班」）；另保留一條以上游 **v1.5.4**（CarolBcsi fork）為基底的**替代／舊線**，功能相近、可繼續使用。
 
-> **本倉庫正式版（Latest）＝ 本家線 `v1.3.1-upstream-tw.3`**（跟進上游 CabbirdAP，本版基於上游 release `v1.3.1`＝`main` `b2c3a74`）。前一版 `v1.3.1-upstream-tw.2`、`v1.3.1-upstream-tw`、`v1.2.1-upstream-tw.3` 保留為舊版。`v1.5.4-tw`（CarolBcsi fork 線）保留為**替代／舊線**。兩條是**不同 fork、版號不可互比**（本家線基底是 CabbirdAP 的 1.x，不是這條的 1.5.x）。
+> **本倉庫正式版（Latest）＝ 本家線 `v1.3.1-upstream-tw.4`**（跟進上游 CabbirdAP，本版基於上游 release `v1.3.1`＝`main` `b2c3a74`）。前一版 `v1.3.1-upstream-tw.3`、`v1.3.1-upstream-tw.2`、`v1.3.1-upstream-tw`、`v1.2.1-upstream-tw.3` 保留為舊版。`v1.5.4-tw`（CarolBcsi fork 線）保留為**替代／舊線**。兩條是**不同 fork、版號不可互比**（本家線基底是 CabbirdAP 的 1.x，不是這條的 1.5.x）。
 
 > 🀄 **介面全繁體**，台灣用語校正過，字型用完整字形（繁體字不缺字）。
 > 🌏 **三服通用**：國際服（台港澳）／日服／陸服都能用，啟動器裡選對應客戶端即可；介面語言不受伺服器影響。
@@ -20,7 +20,7 @@
 
 ## 📥 下載與安裝
 
-1. 到 **[Releases](https://github.com/liuyuns2/Cabbird-TW/releases)** 下載最新的正式版 **`Cabbird-TC-upstream-v1.3.1-tw.3.zip`**（本家線完整運行包，已含 38 個插件）。
+1. 到 **[Releases](https://github.com/liuyuns2/Cabbird-TW/releases)** 下載最新的正式版 **`Cabbird-TC-upstream-v1.3.1-tw.4.zip`**（本家線完整運行包，已含 39 個插件）。
 2. 解壓到任意資料夾（建議全英文路徑）。系統需先裝好 **Visual C++ x64 執行庫**。
 3. 解壓後執行**頂層**的 **`CabbirdLauncher-TW.exe`**（在 `Cabbird/` 的上一層，不是 `Cabbird/` 裡面）。
 4. 在啟動器裡 **選擇客戶端**（國際／日服／陸服），確認 **啟動器目錄** 與 **遊戲目錄**（要直接含 `AzurPromilia.exe`），關閉遊戲後按 **啟動**。
@@ -28,11 +28,11 @@
 
 > 💡 更新運行包前先關遊戲和啟動器。首次執行會自動生成設定檔，發佈包不含個人設定。
 
-> 🔄 **自動更新跟隨本倉庫**（自 `v1.3.1-upstream-tw.2` 起）：啟動器會檢查 **本倉庫** 的最新正式版，不會再抓上游 CabbirdAP 的官方包來覆蓋。怎麼分辨：啟動器檔名與標題列是 **`CabbirdLauncher-TW`**、「目前版本」顯示 **`1.3.1-upstream-tw.3`** 這類帶 `upstream-tw` 的版號、「關於」的 GitHub 指向本倉庫；本家官方版則是 `CabbirdLauncher`、版號 `1.3.1`。從舊版（`CabbirdLauncher.exe`）升上來需要**手動下載一次**，建議解壓到新資料夾，或刪掉舊的 `CabbirdLauncher.exe`，避免兩個啟動器並存。
+> 🔄 **自動更新跟隨本倉庫**（自 `v1.3.1-upstream-tw.2` 起）：啟動器會檢查 **本倉庫** 的最新正式版，不會再抓上游 CabbirdAP 的官方包來覆蓋。怎麼分辨：啟動器檔名與標題列是 **`CabbirdLauncher-TW`**、「目前版本」顯示 **`1.3.1-upstream-tw.4`** 這類帶 `upstream-tw` 的版號、「關於」的 GitHub 指向本倉庫；本家官方版則是 `CabbirdLauncher`、版號 `1.3.1`。從舊版（`CabbirdLauncher.exe`）升上來需要**手動下載一次**，建議解壓到新資料夾，或刪掉舊的 `CabbirdLauncher.exe`，避免兩個啟動器並存。
 
 ## ✨ 插件亮點
 
-本家線完整 **38 個插件**（37 個來自上游 `main`，加上上游作者另行發佈的家園奇波排班）皆為繁體中文介面。常用的幾個（版本以本版運行包為準）：
+本家線完整 **39 個插件**（37 個來自上游 `main`，加上上游作者另行發佈的家園奇波排班，以及上游 PR 待審的保留一滴血）皆為繁體中文介面。常用的幾個（版本以本版運行包為準）：
 
 | 插件 | 做什麼 |
 | --- | --- |
@@ -46,6 +46,7 @@
 | **CharacterScale（角色模型縮放）** | 放大／縮小受控角色模型，可相機跟隨 |
 | **HomeInventory（家園倉庫）** | 把倉庫、家園與奇波匯出成 JSON 並檢視 |
 | **HomeKiboPlanner（家園奇波排班）** | 依奇波天性推薦家園派駐，可一鍵套用推薦或清空在崗奇波 |
+| **KeepOneHp（保留一滴血）** | 用遊戲自帶的血量鎖把敵對怪物壓在最後一點血；被鎖的怪不會死，擊殺任務、掉落與擊殺統計不會推進（第三方，上游 PR #76 待審） |
 | **KiboRelease（放生）** | 依安全規則批次放生倉庫奇波（不可逆，會先確認） |
 | **BackgroundMute（背景靜音）** | 遊戲視窗退到背景時靜音 |
 
@@ -56,21 +57,22 @@
 上游 `main` 自 **`b37d0a9`** 起已**原生內建繁體中文**（`Locale::ZhTw`、遊戲內可選「繁體中文」、完整字形 `GetGlyphRangesChineseFull()`、host 與各插件 `zh-TW.json`，`NOTICE` 致謝採用我方 TC contribution package）。我方早期貢獻的 i18n／字形框架，以及後續大部分的繁中 overlay 都已併回上游，所以本家線的整合工作已大幅下降，目前只剩：
 
 - **上游已採納的部分**（隨 **#47 / #48 / #49 合併**進 CabbirdAP 本家）：外掛→插件、`card.1000009` 卡名補成「無瑕的星結卡」、TrialKibo 等殘簡清理、補 `KiboRelease` 的 `zh-TW` locale、option-2 啟動器語言連動（上游版本寫入啟動器旁的 `Cabbird/cabbird.ini`）。
-- **本倉庫保留的 patch（3 個，對乾淨上游 `v1.3.1` 皆可乾淨套用）**：
+- **本倉庫保留的 patch（4 個，對乾淨上游 `v1.3.1` 皆可乾淨套用）**：
   - `patches/Cabbird-upstream-v1.3.1-zh-TW-overlay.patch`：上游未收下的台灣用語（重新整理→刷新、臺→台）與 RouteCapture 殘簡（制作→製作、日志→日誌），共 12 個 zh-TW 檔、32 條（已另提上游 PR [#72](https://github.com/CabbirdAP/Cabbird/pull/72)）。
   - `patches/Cabbird-upstream-v1.3.1-ExplorationTools-tw-compat.patch`：探索工具台服相容修正（自動採集不再停住、掃描實際奇波蛋來撿、自動關撿蛋彈窗），國際（台）／日／陸三服實測可用；另加**多關鍵字**：「採集名稱或 ID」可用空格、逗號、頓號等分隔填多個關鍵字（例：`礦 花`），符合任一個就採，國際（台）服實測可用。兩項都已提上游 PR [#71](https://github.com/CabbirdAP/Cabbird/pull/71)。
   - `patches/Cabbird-upstream-v1.3.1-launcher-tw-update.patch`：啟動器改為本倉庫版——自動更新查詢 `liuyuns2/Cabbird-TW`、更新包名 `Cabbird-TW-<版本>-runtime.zip`、執行檔改名 `CabbirdLauncher-TW.exe`、標題列／檔案資訊／「關於」連結標示 TW、不預設上游網盤連結。只屬於本整合版，不送上游。
-- **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`、整合上游 `v1.3.1` 的 37 個插件並出貨；上游已封存的 `PlayerCoords`（含 `ARCHIVED.md`）本版不收，故上游部分為 37（上游 38 − 1），另加上游作者另行發佈、`main` 尚未收錄的家園奇波排班 1.1.1，共 38；清除執行期暫存與個人設定後出貨。
+  - `patches/Cabbird-upstream-v1.3.1-KeepOneHp-pr76.patch`：第三方插件 **KeepOneHp（保留一滴血）**，即上游 PR [#76](https://github.com/CabbirdAP/Cabbird/pull/76)（作者 laoyb114514）的內容原樣套用，另補繁中 `zh-TW.json`。上游合併或修改後以上游版本為準。
+- **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`、整合上游 `v1.3.1` 的 37 個插件並出貨；上游已封存的 `PlayerCoords`（含 `ARCHIVED.md`）本版不收，故上游部分為 37（上游 38 − 1），另加上游作者另行發佈、`main` 尚未收錄的家園奇波排班 1.1.1，以及上游 PR #76 待審的保留一滴血 KeepOneHp（自 PR 源碼建置），共 39；清除執行期暫存與個人設定後出貨。
 
-> 本家線**不加入第三方社群插件**；出貨插件都來自上游作者（37 個來自上游 `main`，加上上游作者另行發佈、`main` 尚未收錄的家園奇波排班）。社群插件的源碼貢獻（供上游採納）另放在 `community-plugins/`。
+> 本家線**原則上不加入第三方社群插件**；出貨插件都來自上游作者（37 個來自上游 `main`，加上上游作者另行發佈、`main` 尚未收錄的家園奇波排班）。**例外**：已向上游送 PR、源碼公開、待審中的第三方插件可以破例收錄，並從該 PR 的源碼自行建置（目前只有 KeepOneHp，上游 PR [#76](https://github.com/CabbirdAP/Cabbird/pull/76)）；上游合併或修改後以上游版本為準。社群插件的源碼貢獻（供上游採納）另放在 `community-plugins/`。
 
 ## 🌿 本家線（CabbirdAP upstream，`v1.3.1-upstream-tw`）
 
 本倉庫的**正式版（Latest）**即這條 **本家線**：直接以 **CabbirdAP/Cabbird 上游**（本版基於上游 release `v1.3.1`，commit `b2c3a74`）為基底的繁體（台服）整合。
 
-- 源碼樹：`cabbird-1.3.1-upstream-tw-src/`（上游 `v1.3.1` ＋ 下列 3 個 patch）。
+- 源碼樹：`cabbird-1.3.1-upstream-tw-src/`（上游 `v1.3.1` ＋ 下列 4 個 patch）。
 - 免編譯 prebuilt：`prebuilt-1.3.1-upstream/`（`Cabbird.Core.dll`、`CabbirdLauncher-TW.exe`）。
-- patch：`patches/Cabbird-upstream-v1.3.1-zh-TW-overlay.patch`（台灣用語 overlay）、`patches/Cabbird-upstream-v1.3.1-ExplorationTools-tw-compat.patch`（探索工具台服相容修正＋多關鍵字）、`patches/Cabbird-upstream-v1.3.1-launcher-tw-update.patch`（啟動器自動更新跟隨本倉庫、改名 TW）。
+- patch：`patches/Cabbird-upstream-v1.3.1-zh-TW-overlay.patch`（台灣用語 overlay）、`patches/Cabbird-upstream-v1.3.1-ExplorationTools-tw-compat.patch`（探索工具台服相容修正＋多關鍵字）、`patches/Cabbird-upstream-v1.3.1-launcher-tw-update.patch`（啟動器自動更新跟隨本倉庫、改名 TW）、`patches/Cabbird-upstream-v1.3.1-KeepOneHp-pr76.patch`（保留一滴血，上游 PR #76＋繁中）。
 - 依 **AGPL-3.0-only** 公開完整源碼。
 
 ## 🧩 搭配 Kibo 一起用（雙注入）
@@ -87,7 +89,7 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 **本家線（正式版）**
 
-- 繁中化後的完整源碼在 `cabbird-1.3.1-upstream-tw-src/`（上游 release `v1.3.1`＝`b2c3a74`），用 CMake preset `windows-vs2026`（VS 2026 BuildTools 內建 CMake）建置、組態 `RelWithDebInfo`，版號帶 `-DCABBIRD_RELEASE_VERSION=1.3.1-upstream-tw.3`（要與 release tag 去掉 `v` 後一致，啟動器才會判斷版本）。相對上游 `v1.3.1` 的差異只有三個 patch：**台灣用語 overlay**（`patches/Cabbird-upstream-v1.3.1-zh-TW-overlay.patch`，只動 zh-TW locale）與**探索工具台服相容修正＋多關鍵字**（`patches/Cabbird-upstream-v1.3.1-ExplorationTools-tw-compat.patch`）與**啟動器跟隨本倉庫**（`patches/Cabbird-upstream-v1.3.1-launcher-tw-update.patch`），皆可 `git apply -p1` 到乾淨 `v1.3.1`；其餘 i18n／字型與啟動器語言連動，上游已原生吸收。
+- 繁中化後的完整源碼在 `cabbird-1.3.1-upstream-tw-src/`（上游 release `v1.3.1`＝`b2c3a74`），用 CMake preset `windows-vs2026`（VS 2026 BuildTools 內建 CMake）建置、組態 `RelWithDebInfo`，版號帶 `-DCABBIRD_RELEASE_VERSION=1.3.1-upstream-tw.4`（要與 release tag 去掉 `v` 後一致，啟動器才會判斷版本）。相對上游 `v1.3.1` 的差異只有四個 patch：**台灣用語 overlay**（`patches/Cabbird-upstream-v1.3.1-zh-TW-overlay.patch`，只動 zh-TW locale）與**探索工具台服相容修正＋多關鍵字**（`patches/Cabbird-upstream-v1.3.1-ExplorationTools-tw-compat.patch`）與**啟動器跟隨本倉庫**（`patches/Cabbird-upstream-v1.3.1-launcher-tw-update.patch`）與**保留一滴血**（`patches/Cabbird-upstream-v1.3.1-KeepOneHp-pr76.patch`），皆可 `git apply -p1` 到乾淨 `v1.3.1`；其餘 i18n／字型與啟動器語言連動，上游已原生吸收。
 - 免編譯：`prebuilt-1.3.1-upstream/Cabbird.Core.dll`、`prebuilt-1.3.1-upstream/CabbirdLauncher-TW.exe`（**自上述源碼以 `RelWithDebInfo` 重新編譯**，含完整字形 glyph、無內嵌建置路徑；非上游 binary）。`Cabbird.Core.dll` 放進安裝目錄的 `Cabbird/`、`CabbirdLauncher-TW.exe` 放在 `Cabbird/` 的上一層。
 
 **替代／舊線（v1.5.4，CarolBcsi fork）**
@@ -113,6 +115,6 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 - **感谢采纳**：上游 `main` 自 `b37d0a9` 起已**原生内建繁体中文**（`Locale::ZhTw`、设定页「繁体中文」、`GetGlyphRangesChineseFull()` 完整字形、host 与各插件 `zh-TW.json`），这正是我们早期贡献的 i18n／字形框架。因此本版**不再需要**旧的 9 文件 i18n patch。
 - **后续繁中 overlay 大部分已并回上游**（随 **#47 / #48 / #49** 合并）：外掛→插件、`card.1000009`「无瑕的星结卡」（`zh-CN`／`zh-TW`，此卡名各语言原为占位）、`TrialKibo` 等残留简体清理、补 `KiboRelease` 的 `zh-TW`、启动器切语言时连动写入 `cabbird.ini`（option-2）。
-- **本版保留三个 patch**（对干净 `v1.3.1` 皆可套用）：`patches/Cabbird-upstream-v1.3.1-zh-TW-overlay.patch`（上游未收的台湾用语：重新整理→刷新、臺→台，以及 RouteCapture 残留简体 制作／日志，共 12 个 zh-TW 文件、32 条；已另开 PR [#72](https://github.com/CabbirdAP/Cabbird/pull/72)）；`patches/Cabbird-upstream-v1.3.1-ExplorationTools-tw-compat.patch`（探索工具台服兼容修正：自动采集不再卡住、扫描实际奇波蛋拾取、自动关闭拾蛋弹窗；另加多关键字：「采集名称或 ID」可用空格、逗号等分隔填多个关键字；两项都已另开 PR [#71](https://github.com/CabbirdAP/Cabbird/pull/71)）；`patches/Cabbird-upstream-v1.3.1-launcher-tw-update.patch`（启动器改为本仓库版：自动更新查询 `liuyuns2/Cabbird-TW`、更新包 `Cabbird-TW-<版本>-runtime.zip`、执行档改名 `CabbirdLauncher-TW.exe` 以便和官方版区分；仅属本整合版，不送上游）。
+- **本版保留四个 patch**（对干净 `v1.3.1` 皆可套用）：`patches/Cabbird-upstream-v1.3.1-zh-TW-overlay.patch`（上游未收的台湾用语：重新整理→刷新、臺→台，以及 RouteCapture 残留简体 制作／日志，共 12 个 zh-TW 文件、32 条；已另开 PR [#72](https://github.com/CabbirdAP/Cabbird/pull/72)）；`patches/Cabbird-upstream-v1.3.1-ExplorationTools-tw-compat.patch`（探索工具台服兼容修正：自动采集不再卡住、扫描实际奇波蛋拾取、自动关闭拾蛋弹窗；另加多关键字：「采集名称或 ID」可用空格、逗号等分隔填多个关键字；两项都已另开 PR [#71](https://github.com/CabbirdAP/Cabbird/pull/71)）；`patches/Cabbird-upstream-v1.3.1-launcher-tw-update.patch`（启动器改为本仓库版：自动更新查询 `liuyuns2/Cabbird-TW`、更新包 `Cabbird-TW-<版本>-runtime.zip`、执行档改名 `CabbirdLauncher-TW.exe` 以便和官方版区分；仅属本整合版，不送上游）；`patches/Cabbird-upstream-v1.3.1-KeepOneHp-pr76.patch`（第三方插件 KeepOneHp，即上游 PR [#76](https://github.com/CabbirdAP/Cabbird/pull/76) 原样套用并补繁中 `zh-TW.json`；本线原则上不收第三方插件，已送上游 PR、源码公开的破例收录，上游合并或修改后以上游为准）。
 - **打包阶段产物（不在源码树）**：`cabbird.ini [Platform] Language=zh-TW`、整合打包、上游已封存的 `PlayerCoords` 不随包出货。
-- 依 **AGPL-3.0-only** 公开完整源码（本家线 `cabbird-1.3.1-upstream-tw-src/`；替代线 `cabbird-1.5.4-tw-src/`）。社群插件的繁中贡献见 `community-plugins/`（仅文本／源码，不含 binary）。出货的上游插件测试版与新插件（家园自动化 1.2.0、路线捕捉 0.4.4、家园奇波排班 1.0.0）上游尚无源码，其繁中文本另收在 `test-builds-tw/`。
+- 依 **AGPL-3.0-only** 公开完整源码（本家线 `cabbird-1.3.1-upstream-tw-src/`；替代线 `cabbird-1.5.4-tw-src/`）。社群插件的繁中贡献见 `community-plugins/`（仅文本／源码，不含 binary）。出货的上游插件测试版与新插件（家园自动化 1.2.0、路线捕捉 0.4.4、家园奇波排班 1.1.1）上游尚无源码，其繁中文本另收在 `test-builds-tw/`。
