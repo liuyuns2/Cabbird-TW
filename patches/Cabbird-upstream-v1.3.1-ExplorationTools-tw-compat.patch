@@ -41,7 +41,7 @@ index 752b4d7..7fc137e 100644
      std::uint32_t revision_{};
      std::set<int> seen_;
 diff --git a/plugins/ExplorationTools/farm.hpp b/plugins/ExplorationTools/farm.hpp
-index 814efb3..df627d2 100644
+index 814efb3..fc0c0df 100644
 --- a/plugins/ExplorationTools/farm.hpp
 +++ b/plugins/ExplorationTools/farm.hpp
 @@ -5,6 +5,7 @@
@@ -107,8 +107,41 @@ index 814efb3..df627d2 100644
          action_.store(Action::None);running_=false;phase_=Phase::Idle;current_.reset();waitSince_=0;
          std::exception_ptr first;
          try{CancelTravel();}catch(...){first=std::current_exception();}
-@@ -236,55 +270,98 @@ private:
+@@ -186,7 +220,7 @@ public:
+                 check(keys[group], names[group], selected);
+                 desired_.groups = selected ? desired_.groups | (1 << group) : desired_.groups & ~(1 << group);
+             }
+-            if (ui->input_text && ui->input_text(ui->user, sdk::StringView(text_->Text("farm.keyword", "Collection name or ID")), keyword_.data(), keyword_.size(), 0)) desired_.keyword = keyword_.data();
++            if (ui->input_text && ui->input_text(ui->user, sdk::StringView(text_->Text("farm.keyword", "Collection names or IDs (separate with spaces)")), keyword_.data(), keyword_.size(), 0)) desired_.keyword = keyword_.data();
+             slider("farm.settle", "Settle after landing (s)", desired_.settle, 0.5f, 10);
+             slider("farm.stay", "Maximum time per target (s)", desired_.stay, 1.5f, 120);
+             const auto action = [&](const char* key, const char* english, Action command) {
+@@ -234,57 +268,122 @@ private:
+             effective_.pickRange,effective_.pickInterval,effective_.aura,effective_.auraTargets,effective_.auraHits,effective_.auraFlash,effective_.auraColorful,effective_.auraIdle,effective_.auraRadius,effective_.auraInterval};
+     }
      static std::string Fold(std::string value){for(auto& ch:value)if(ch>='A'&&ch<='Z')ch=static_cast<char>(ch-'A'+'a');return value;}
++    // Splits the keyword field into several terms: ASCII space/comma/semicolon/pipe and the full-width
++    // forms people type with a CJK IME (U+3000 space, U+FF0C comma, U+3001 enumeration comma, U+FF1B semicolon).
++    static std::vector<std::string> Keywords(const std::string& value){
++        std::vector<std::string> terms;std::string term;
++        const auto flush=[&]{if(!term.empty()){terms.push_back(Fold(term));term.clear();}};
++        for(std::size_t i=0;i<value.size();){
++            const auto c=static_cast<unsigned char>(value[i]);
++            if(c==' '||c=='\t'||c==','||c==';'||c=='|'){flush();++i;continue;}
++            if(i+2<value.size()){
++                const std::string_view three(value.data()+i,3);
++                if(three=="\xE3\x80\x80"||three=="\xEF\xBC\x8C"||three=="\xE3\x80\x81"||three=="\xEF\xBC\x9B"){flush();i+=3;continue;}
++            }
++            term.push_back(value[i]);++i;
++        }
++        flush();return terms;
++    }
++    static bool MatchesAny(const std::vector<std::string>& keywords,const std::string& name,int id){
++        if(keywords.empty())return true;
++        const auto folded=Fold(name);const auto idText=std::to_string(id);
++        for(const auto& keyword:keywords)if(folded.find(keyword)!=std::string::npos||idText.find(keyword)!=std::string::npos)return true;
++        return false;
++    }
      void Traverse(exploration::Access& a,exploration::Targets& targets,const CabbirdUnityPlayerSnapshotV1& player,ULONGLONG now){
          if(phase_==Phase::Seek){
 -            if(!targets.Ready()||targets.Scene()!=scene_)return;
@@ -120,7 +153,8 @@ index 814efb3..df627d2 100644
 +                return;
 +            }
              const Vec3 origin{static_cast<float>(player.position[0]),static_cast<float>(player.position[1]),static_cast<float>(player.position[2])};
-             const auto candidates=targets.FarmRows(a);const auto keyword=Fold(runKeyword_);
+-            const auto candidates=targets.FarmRows(a);const auto keyword=Fold(runKeyword_);
++            const auto candidates=targets.FarmRows(a);const auto keywords=Keywords(runKeyword_);
              const auto active=effects_.ActiveIds(scene_);
              const exploration::Target* selected{};double nearest=std::numeric_limits<double>::infinity();int remaining{};
 +            int skipGroup{},skipVisited{},skipComplete{},skipWorker{},skipInactive{},skipSpot{},skipKeyword{};
@@ -138,7 +172,7 @@ index 814efb3..df627d2 100644
 +                if(!target.active&&distance<=1600){++skipInactive;continue;}
 +                if(!target.spot&&target.id>0&&exploration::Complete(a,target.id)){++skipComplete;continue;}
 +                if(!target.spot&&target.id>0&&!exploration::Active(a,target.id)&&distance<=1600){++skipInactive;continue;}
-+                if(!keyword.empty()&&Fold(target.name).find(keyword)==std::string::npos&&std::to_string(target.id).find(keyword)==std::string::npos){++skipKeyword;continue;}
++                if(!MatchesAny(keywords,target.name,target.id)){++skipKeyword;continue;}
                  ++remaining;if(distance<nearest){selected=&target;nearest=distance;}
              }
              if(!selected){
@@ -224,7 +258,7 @@ index 814efb3..df627d2 100644
      }
      void RefreshArea(exploration::Access& a,exploration::Targets& targets){
          if(area_.active)return;
-@@ -342,6 +419,21 @@ private:
+@@ -342,6 +441,21 @@ private:
          }
          return false;
      }
@@ -246,7 +280,7 @@ index 814efb3..df627d2 100644
      void Failure(std::string_view error) noexcept {
          failed_.store(true);
          try {
-@@ -357,7 +449,7 @@ private:
+@@ -357,7 +471,7 @@ private:
          hold_ = {};
      }
      void CancelTravel() { pending_ = false; ReleaseHold(); }
@@ -255,7 +289,7 @@ index 814efb3..df627d2 100644
          CabbirdUnityPlayerWriteRequestV1 request{sizeof(request)}; request.entity_id = player.entity_id;
          const char* names[]{"x", "y", "z"};
          for (int i{}; i < 3; ++i) {
-@@ -371,9 +463,10 @@ private:
+@@ -371,9 +485,10 @@ private:
          }
          CabbirdUnityPlayerWriteResultV1 previous{sizeof(previous)};
          baseline_ = sdk::Succeeded(teleport_->state(teleport_->user, &previous)) ? previous.request_sequence : 0;
@@ -267,7 +301,7 @@ index 814efb3..df627d2 100644
      }
  
      sdk::Localizer* text_{};
-@@ -393,7 +486,7 @@ private:
+@@ -393,7 +508,7 @@ private:
      CabbirdGenerationHandleV1 hold_{};std::array<double,3> target_{};
      std::uint64_t entity_{},generation_{},done_{},gone_{};
      std::uint32_t baseline_{},sequence_{},emptyRevision_{};
@@ -509,6 +543,32 @@ index 636cf49..eb8f8ae 100644
      std::map<std::pair<int,int>,std::vector<std::size_t>> grid_;
      CabbirdIl2CppGCHandleV1 errorSet_{};
  };
+diff --git a/plugins/ExplorationTools/locales/zh-CN.json b/plugins/ExplorationTools/locales/zh-CN.json
+index b385256..5dba9e9 100644
+--- a/plugins/ExplorationTools/locales/zh-CN.json
++++ b/plugins/ExplorationTools/locales/zh-CN.json
+@@ -163,7 +163,7 @@
+     "collection.waypoints": "传送点",
+     "collection.facilities": "钓鱼与野外设施",
+     "farm.title": "自动采集巡回",
+-    "farm.keyword": "采集名称或 ID",
++    "farm.keyword": "采集名称或 ID（多个用空格分隔）",
+     "farm.settle": "落地后等待（秒）",
+     "farm.stay": "每个目标最多停留（秒）",
+     "farm.start": "开始自动采集",
+diff --git a/plugins/ExplorationTools/locales/zh-TW.json b/plugins/ExplorationTools/locales/zh-TW.json
+index df4a44a..f706669 100644
+--- a/plugins/ExplorationTools/locales/zh-TW.json
++++ b/plugins/ExplorationTools/locales/zh-TW.json
+@@ -163,7 +163,7 @@
+     "collection.waypoints": "傳送點",
+     "collection.facilities": "釣魚與野外設施",
+     "farm.title": "自動採集巡迴",
+-    "farm.keyword": "採集名稱或 ID",
++    "farm.keyword": "採集名稱或 ID（多個用空格分隔）",
+     "farm.settle": "落地後等待（秒）",
+     "farm.stay": "每個目標最多停留（秒）",
+     "farm.start": "開始自動採集",
 diff --git a/plugins/ExplorationTools/plugin.cpp b/plugins/ExplorationTools/plugin.cpp
 index 5ad5711..39e79b0 100644
 --- a/plugins/ExplorationTools/plugin.cpp
