@@ -9,6 +9,7 @@
 // The game work lives in workshop_native.hpp.
 // Runs still going when the game closes are saved with what they have left and picked up in the next session.
 // Bind in Load, Draw in Render, Update and Cleanup in Game, Stop in Lifecycle.
+#include "home_native.hpp"
 #include "workshop_native.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/localization.hpp"
@@ -62,9 +63,10 @@ struct Resume {
     std::vector<int> rising;   // rising goods run: the goods goodsLeft was made from
     std::int64_t risingAt{0};  // and when (Unix seconds)
     int goodsMode{-1};         // the mode of the goods run; -1: none, or saved before it was kept
+    std::uint32_t owner{0};    // the account the runs belong to; 0: none, or saved before it was kept
     bool operator==(const Resume&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, hatch, cook, goods, cookLeft, goodsLeft, rising, risingAt, goodsMode)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, hatch, cook, goods, cookLeft, goodsLeft, rising, risingAt, goodsMode, owner)
 
 struct Settings {
     std::vector<int> eggKinds;  // in priority order
@@ -231,7 +233,7 @@ private:
         return ObjectSchema({{"enabled", ToggleSchema()}, {"hatch", ToggleSchema()}, {"cook", ToggleSchema()},
                              {"goods", ToggleSchema()}, {"cookLeft", ListSchema(left)}, {"goodsLeft", ListSchema(left)},
                              {"rising", ListSchema(IntegerSchema(1, kMaximumId))}, {"risingAt", IntegerSchema(0, INT64_MAX)},
-                             {"goodsMode", IntegerSchema(-1, 1)}});
+                             {"goodsMode", IntegerSchema(-1, 1)}, {"owner", IntegerSchema(0, UINT32_MAX)}});
     }
     // Load: turns the saved runs into starts with the targets they had left.
     void Restore(const Resume& saved) {
@@ -260,7 +262,7 @@ private:
         if (!resumed_.empty()) return;  // the last session's runs are not picked up yet: keep them
         const bool enabled = resumeEnabled_.load();
         Resume state{enabled ? 1 : 0, enabled && hatching_, enabled && cooking_, enabled && crafting_, {}, {}, {}, 0,
-                     enabled && crafting_ ? goodsRun_.goodsMode : -1};
+                     enabled && crafting_ ? goodsRun_.goodsMode : -1, enabled && Running() ? owner_ : 0};
         const auto list = [](const std::map<int, int>& left, std::vector<GoodsJob>& out) {
             for (const auto& [recipe, units] : left)
                 if (units > 0 && out.size() < kMaximumEntries)
@@ -517,6 +519,20 @@ private:
         risingAt_ = resumeSaved_.risingAt;
         for (const auto& job : resumeSaved_.goodsLeft) local_.goodsLeft[job.recipe] = job.units;
     }
+    // Runs spend the materials of the account they were started for: logging in to another one stops them.
+    void CheckOwner(Runtime& r) {
+        if (!Running()) return;
+        const auto owner = home::Owner(r);
+        if (!owner) return;  // not logged in
+        if (!owner_) owner_ = owner;
+        if (owner == owner_) return;
+        hatching_ = cooking_ = crafting_ = false;
+        Note(T("workshop.log.other_account", "Stopped: another account has logged in"));
+    }
+    // A start: with nothing else running, the run's account is the saved one or the one logged in now.
+    void SetOwner(const Command& start) {
+        if (!Running()) owner_ = start.resumed ? resumeSaved_.owner : 0;
+    }
     void Execute(Runtime& r, const Command& command) {
         // A start of the player's replaces the run still to be picked up.
         if (!command.resumed) std::erase_if(resumed_, [&](const Command& e) { return e.kind == command.kind; });
@@ -524,6 +540,7 @@ private:
         if (!command.resumed) settingsSeen_ = command.settings;
         switch (command.kind) {
         case Kind::StartHatch:
+            SetOwner(command);
             hatchRun_ = command.settings;
             hatchery_.Reset();
             nextTick_ = {};
@@ -537,6 +554,7 @@ private:
             hatching_ = false;
             break;
         case Kind::StartCook:
+            SetOwner(command);
             cookRun_ = command.settings;
             cook_.Reset();
             nextTick_ = {};
@@ -552,6 +570,7 @@ private:
             cooking_ = false;
             break;
         case Kind::StartGoods:
+            SetOwner(command);
             goodsRun_ = command.settings;
             goods_.Reset();
             nextTick_ = {};
@@ -595,14 +614,24 @@ private:
                 native::Require(p.layoutError_.empty(), p.layoutError_);
                 // One by one: a failed refresh must not drop a stop queued behind it.
                 std::exception_ptr failed;
+                // Before the commands: a start must not hand runs of the last account over to this one.
+                try { p.CheckOwner(runtime); } catch (...) { failed = std::current_exception(); }
                 for (const auto& command : p.work_)
                     try { p.Execute(runtime, command); } catch (...) { if (!failed) failed = std::current_exception(); }
                 if (failed) std::rethrow_exception(failed);
                 if (!p.resumed_.empty() && now >= p.resumeNext_) {
                     // Throws until the game can be read after the login; tried again a little later.
-                    p.Refresh(runtime, p.local_.detail, p.settingsSeen_);
-                    for (const auto& command : std::exchange(p.resumed_, {})) p.Execute(runtime, command);
+                    const auto owner = home::Owner(runtime);
+                    if (!owner) p.resumeNext_ = now + 5s;
+                    else if (owner != p.resumeSaved_.owner) {
+                        p.resumed_.clear();
+                        p.Note(p.T("workshop.log.resume_account", "The last session's runs were not picked up: they are not known to belong to this account"));
+                    } else {
+                        p.Refresh(runtime, p.local_.detail, p.settingsSeen_);
+                        for (const auto& command : std::exchange(p.resumed_, {})) p.Execute(runtime, command);
+                    }
                 }
+                if (p.Running() && now >= p.nextTick_) p.CheckOwner(runtime);
                 if (p.Running() && now >= p.nextTick_) {
                     // Collect toggles, interval and confirm wait follow the latest settings; targets stay as started.
                     p.nextTick_ = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(p.settingsSeen_.interval));
@@ -997,6 +1026,7 @@ private:
     Shared local_;
     Settings hatchRun_, cookRun_, goodsRun_, settingsSeen_;
     bool hatching_{}, cooking_{}, crafting_{};
+    std::uint32_t owner_{};  // the account of the runs; 0 until it is known
     Clock::time_point nextTick_{};
 };
 } // namespace cabbird::plugins::workshop

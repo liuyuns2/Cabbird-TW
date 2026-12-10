@@ -6,8 +6,10 @@
 // Two modes: a manual target per crop (units of product), or every crop the black/white list allows.
 // The mill queue is filled one order at a time and finished output is collected (mill_native.hpp).
 // The item tab lists the home items in the bag with their ids.
-// A run still going when the game closes is saved with what it has left and picked up in the next session.
+// A run still going when the game closes is saved with what it has left and picked up in the next session
+// of the same account.
 // Bind in Load, Draw in Render, Update and Cleanup in Game, Stop in Lifecycle.
+#include "home_native.hpp"
 #include "mill_native.hpp"
 #include "cabbird/plugin_support/spatial.hpp"
 #include "cabbird/sdk/localization.hpp"
@@ -64,9 +66,10 @@ struct Resume {
     int running{0};
     std::vector<QueueEntry> remaining;  // manual targets: what the run still had to order
     int mode{-1};                       // the mode of the run; -1: saved before it was kept
+    std::uint32_t owner{0};             // the account the run belongs to; 0: none, or saved before it was kept
     bool operator==(const Resume&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, running, remaining, mode)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, running, remaining, mode, owner)
 
 class Panel final {
     static constexpr std::size_t kFilterCapacity = 64;
@@ -207,7 +210,7 @@ private:
         const Json entry = ObjectSchema({{"crop", IntegerSchema(1, kMaximumItem)}, {"units", IntegerSchema(1, kMaximumUnits)}});
         return ObjectSchema({{"enabled", ToggleSchema()}, {"running", ToggleSchema()},
                              {"remaining", {{"type", "array"}, {"maxItems", kMaximumEntries}, {"items", entry}}},
-                             {"mode", IntegerSchema(-1, 1)}});
+                             {"mode", IntegerSchema(-1, 1)}, {"owner", IntegerSchema(0, UINT32_MAX)}});
     }
     static bool Valid(const Settings& s) {
         const auto item = [](int id) { return id >= 1 && id <= kMaximumItem; };
@@ -294,8 +297,17 @@ private:
         running_ = false;
         if (!message.empty()) Note(std::move(message));
     }
+    // A run spends the materials of the account it was started for: logging in to another one stops it.
+    void CheckOwner(Runtime& r) {
+        if (!running_) return;
+        const auto owner = home::Owner(r);
+        if (!owner) return;  // not logged in
+        if (!owner_) owner_ = owner;
+        if (owner != owner_) Halt(T("mill.log.other_account", "Stopped: another account has logged in"));
+    }
     void Begin(Runtime& r, const Settings& settings, bool resumed) {
         run_ = settings;
+        owner_ = resumed ? resumeSaved_.owner : 0;
         seenMill_ = resumed;
         waitingMill_ = false;
         native_.Reset();
@@ -315,7 +327,8 @@ private:
     void SaveResume() {
         if (resumeRun_) return;  // the last session's run is not picked up yet: keep it
         const bool enabled = resumeEnabled_.load();
-        Resume state{enabled ? 1 : 0, enabled && running_ ? 1 : 0, {}, enabled && running_ ? run_.mode : -1};
+        Resume state{enabled ? 1 : 0, enabled && running_ ? 1 : 0, {}, enabled && running_ ? run_.mode : -1,
+                     enabled && running_ ? owner_ : 0};
         if (state.running && run_.mode == 0)
             for (const auto& [crop, units] : local_.remaining) {
                 if (units <= 0 || state.remaining.size() >= kMaximumEntries) continue;
@@ -406,19 +419,28 @@ private:
                 native::Require(p.layoutError_.empty(), p.layoutError_);
                 // One by one: a failed refresh must not drop a stop queued behind it.
                 std::exception_ptr failed;
+                // Before the commands: a start must not hand a run of the last account over to this one.
+                try { p.CheckOwner(runtime); } catch (...) { failed = std::current_exception(); }
                 for (const auto& command : p.work_)
                     try { p.Execute(runtime, command); } catch (...) { if (!failed) failed = std::current_exception(); }
                 if (failed) std::rethrow_exception(failed);
                 if (p.resumeRun_ && !p.running_ && now >= p.resumeNext_) {
                     // Throws until the game can be read after the login; tried again a little later.
                     p.resumeNext_ = now + 5s;
-                    p.Begin(runtime, *p.resumeRun_, true);
-                    p.resumeRun_.reset();
-                    p.ReadMills(runtime);
+                    const auto owner = home::Owner(runtime);
+                    if (owner && owner != p.resumeSaved_.owner) {
+                        p.resumeRun_.reset();
+                        p.Note(p.T("mill.log.resume_account", "The last session's run was not picked up: it is not known to belong to this account"));
+                    } else if (owner) {
+                        p.Begin(runtime, *p.resumeRun_, true);
+                        p.resumeRun_.reset();
+                        p.ReadMills(runtime);
+                    }
                 }
                 if (p.running_ && now >= p.nextTick_) {
                     p.nextTick_ = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(p.run_.interval));
-                    p.Tick(runtime);
+                    p.CheckOwner(runtime);
+                    if (p.running_) p.Tick(runtime);
                 }
                 p.local_.error.clear();
             } catch (const std::exception& error) {
@@ -705,6 +727,7 @@ private:
     std::optional<Settings> resumeRun_;     // Game: the last session's run, until it starts
     Clock::time_point resumeNext_{};
     bool seenMill_{}, waitingMill_{};
+    std::uint32_t owner_{};                 // Game: the account of the run; 0 until it is known
     Layout layout_;  // from the package Profile, immutable after Bind
     std::string layoutError_;
 
