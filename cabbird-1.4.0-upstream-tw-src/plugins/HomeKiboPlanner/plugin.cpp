@@ -61,6 +61,12 @@ struct Context {
     std::atomic<int> phase{kIdle};
     std::chrono::steady_clock::time_point next_auto_scan{};
     bool initial_scan_requested{};
+    // The scan in progress was started by the plugin itself, not by the user.
+    std::atomic_bool automatic_scan{false};
+    // The character has not entered the world yet; that scan is tried again shortly.
+    std::atomic_bool waiting_for_game{false};
+    // Checks in a row that found the character in the world. Game domain only.
+    int world_checks{};
     // Dispatch: one station per step, serial, each step verified by read-back.
     std::atomic_int dispatch_state{0};  // 0 idle, 1 running, 2 done, 3 failed, 4 no changes, 5 manual
     int dispatch_phase{};  // 0 hub request, 1 hub read-back, 2 facility request, 3 facility read-back
@@ -155,6 +161,8 @@ const char* ErrorEnglish(std::string_view code) {
 }
 
 void FailScan(Context& c, std::string reason) {
+    c.automatic_scan.store(false);
+    c.waiting_for_game.store(false);
     const auto failure = std::make_shared<const std::string>(std::move(reason));
     c.failure.store(failure);
     c.phase.store(kFailed);
@@ -350,6 +358,18 @@ CabbirdStatusV1 CABBIRD_CALL ScanTask(void* user, const CabbirdIl2CppApiV1* api)
     if (!api) {
         FailScan(c, "lua-api");
         return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    }
+    if (c.automatic_scan.load()) {
+        // The plugin starts while the game is still loading or at the login screen. The first
+        // check that passes may be in the middle of entering the world, so wait for the next.
+        c.world_checks = home_kibo::WorldStarted(*api) ? c.world_checks + 1 : 0;
+        if (c.world_checks < 2) {
+            c.waiting_for_game.store(true);
+            c.phase.store(kIdle);
+            return cabbird::sdk::Ok();
+        }
+        c.automatic_scan.store(false);
+        c.waiting_for_game.store(false);
     }
     std::string text;
     std::string error;
@@ -797,6 +817,9 @@ void UpdatePlanner(Context& c) {
         c.dispatch_state.store(0);
         c.rescan_at = {};
         c.failure.store({});
+        c.initial_scan_requested = true;
+        c.automatic_scan.store(false);
+        c.waiting_for_game.store(false);
         c.requested.store(true);
         c.phase.store(kScanning);
         c.action.store(Action::None);
@@ -1126,13 +1149,17 @@ void UpdatePlanner(Context& c) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
-    // Try once after startup. If the home Lua store is not initialized yet,
+    // Scan once by itself, as soon as the character is in the world. If that fails,
     // leave retry timing to the user so Update does not hammer the failing path.
     const int phase = c.phase.load();
+    if (c.initial_scan_requested && phase == kIdle && c.waiting_for_game.load()) {
+        c.initial_scan_requested = false;
+        c.next_auto_scan = now + std::chrono::seconds(5);
+    }
     if (!c.initial_scan_requested && (phase == kIdle || phase == kFailed) &&
         now >= c.next_auto_scan) {
         c.initial_scan_requested = true;
-        c.requested.store(true);
+        c.automatic_scan.store(!c.requested.exchange(true));
     }
     if (phase == kParsing || !c.requested.exchange(false)) return;
     c.phase.store(kScanning);
@@ -1700,6 +1727,11 @@ void DrawContent(Context& c) {
         ui->text_wrapped(ui->user, StringView(Format(c.text, "status.failed", "Scan failed: {0}", {message})));
         return;
     }
+    if (phase == kIdle && c.waiting_for_game.load()) {
+        ui->text_wrapped(ui->user, StringView(c.text.Text(
+            "status.waiting-game", "The homestead is read by itself once you are in the game world")));
+        return;
+    }
     if (phase != kReady || !snapshot || !snapshot->ok) return;
     const auto visibleRows = std::count_if(snapshot->rows.begin(), snapshot->rows.end(),
                                            [](const auto& row) { return !row.preserved; });
@@ -2021,6 +2053,9 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.failure.store({});
         c.rescan_at = {};
         c.initial_scan_requested = false;
+        c.automatic_scan.store(false);
+        c.waiting_for_game.store(false);
+        c.world_checks = 0;
         c.next_auto_scan = std::chrono::steady_clock::now();
         c.phase.store(kIdle);
         c.snapshot.store({});

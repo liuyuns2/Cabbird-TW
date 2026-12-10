@@ -44,6 +44,7 @@
     "dispatch.crop-unavailable": "目前遊戲版本沒有可用的耕作小屋派駐介面",
     "dispatch.lua": "遊戲 Lua 環境不可用",
     "dispatch.unknown": "遊戲拒絕了派駐請求",
+    "status.waiting-game": "進入遊戲世界後會自動讀取家園資料",
     "status.scanning": "正在讀取家園資料",
     "status.parsing": "正在計算崗位",
     "status.summary": "奇波 {0} · 設施 {1} · 可排崗位 {2}",

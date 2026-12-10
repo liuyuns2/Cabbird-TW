@@ -103,6 +103,31 @@ bool RunLua(const CabbirdIl2CppApiV1& api, const char* source, std::string& outp
 }
 }  // namespace
 
+bool WorldStarted(const CabbirdIl2CppApiV1& api) {
+    try {
+        if (!api.il2cpp_method_get_return_type || !api.il2cpp_method_get_flags ||
+            !api.il2cpp_object_unbox || !api.il2cpp_object_get_class)
+            return false;
+        il2cpp::Context runtime(api);
+        auto* world = runtime.FindClassAnyImage("Lens.Gameplay.Modules.Azur", "AzurWorld");
+        const auto* center = world ? runtime.FindMethodBySignature(world, "get_proxyCenter", {}) : nullptr;
+        if (!center || !(api.il2cpp_method_get_flags(center, nullptr) & 0x10)) return false;
+        CabbirdIl2CppObjectV1* proxy{};
+        if (!runtime.Invoke(center, nullptr, nullptr, &proxy) || !proxy) return false;
+        const auto* started = runtime.FindMethodBySignature(
+            api.il2cpp_object_get_class(proxy), "get_worldStarted", {});
+        if (!started || (api.il2cpp_method_get_flags(started, nullptr) & 0x10) ||
+            runtime.TypeName(api.il2cpp_method_get_return_type(started)) != "System.Boolean")
+            return false;
+        CabbirdIl2CppObjectV1* flag{};
+        if (!runtime.Invoke(started, proxy, nullptr, &flag) || !flag) return false;
+        const auto* value = static_cast<const bool*>(api.il2cpp_object_unbox(flag));
+        return value && *value;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool RunScript(const CabbirdIl2CppApiV1& api, const char* source, std::string& output,
                std::string& error) {
     return RunLua(api, source, output, error);
