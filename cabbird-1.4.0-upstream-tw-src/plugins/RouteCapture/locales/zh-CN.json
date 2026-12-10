@@ -351,9 +351,6 @@
     "map.last_trip": "上次换图花了 {0} 秒",
     "set.map_settle": "到新地图后先等（秒）",
     "set.map_timeout": "换图超过几秒就停止",
-    "work.reason.unread": "读不到工种评分",
-    "work.missed": "{0}：工种评分 {1}，未达 {2}",
-    "work.passed": "{0}：工种评分 {1}，达标，保留",
     "set.map_arrive": "换图后确认真的到了第一站",
     "map.arrive_hint": "没到就一直重传（最久到上面的换图秒数），到点后多等奇波加载，没看到奇波也不算空站",
     "tab.mining": "挖矿",
@@ -372,6 +369,9 @@
     "problem.save": "设置没有保存成功",
     "problem.loading": "读不到游戏数据，游戏可能还在加载",
     "problem.version": "插件和游戏对不上，可能要更新插件",
+    "work.reason.unread": "读不到工种评分",
+    "work.missed": "{0}：工种评分 {1}，未达 {2}",
+    "work.passed": "{0}：工种评分 {1}，达标，保留",
     "work.no_points": "▲ 勾选的工作奇波在这张图没有出现点",
     "problem.world_level": "读不到世界等级，请到“工作奇波”分页自己选",
     "problem.upkeep_work": "检查工作评分、放生或制卡失败",
@@ -385,7 +385,7 @@
     "log.mine_empty": "{0}的矿挖完了，{1} 小时 {2} 分钟内不再去挖",
     "log.mine_all_empty": "要挖的矿都挖完了，待机等捕捉重生",
     "status.mine_empty": "矿都挖完了，待机中，{0}:{1} 后开始下一轮",
-    "mining.reset_hint": "矿每天凌晨 4 点（服务器时间）重置。挖完就换另一张大地图挖，都挖完就待机",
+    "mining.reset_hint": "矿每天凌晨 4 点（服务器时间）重置；挖完就换另一张大地图挖，都挖完就待机",
     "log.mine_no_trip": "去不了{0}，1 小时内不再去挖",
     "log.mine_done": "挖矿结束：在{1}挖了 {0} 个矿"
   }

@@ -1661,7 +1661,7 @@ void Execute(Context& c, const azur::Managed& m, native::Runtime& r, const Comma
 }
 
 #if defined(AZUR_WORK_KIBO)
-bool PlanRun(Context& c, std::int32_t world);  // WorkKibo/work_plan.inl
+bool PlanRun(Context& c, std::int32_t world);  // WorkKibo/work_plan.hpp
 #endif
 
 CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
@@ -1730,7 +1730,7 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noex
             if (c.next_bind != Clock::time_point{}) {
                 c.next_bind = {};
                 c.local.error.clear();
-                Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": movement metadata binding recovered");
+                Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "RouteCapture: movement metadata binding recovered");
             }
         }
         if (c.ground.Active()) {
@@ -2062,7 +2062,7 @@ void DrawRotation(Context& c) {
 }
 
 #if defined(AZUR_WORK_KIBO)
-#include "../WorkKibo/work_plan.inl"
+#include "../WorkKibo/work_plan.hpp"
 #endif
 
 // Fixed top area (Gemini 04): start/stop + state, traversal modes, route summary, conflict note,
@@ -2871,7 +2871,7 @@ void DrawRecords(Context& c, const Json& snap) {
 }
 
 #if defined(AZUR_WORK_KIBO)
-#include "../WorkKibo/work_ui.inl"
+#include "../WorkKibo/work_ui.hpp"
 #endif
 
 void DrawContent(Context& c) {

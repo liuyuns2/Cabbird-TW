@@ -1,30 +1,30 @@
 // Included by RouteCapture/capture.cpp in the WorkKibo build: the tabs of its window.
-std::string JobName(const Context& c, int job) {
+std::string JobName(const Localizer& text, int job) {
     switch (job) {
-    case 1: return c.w.Text("work.job.1", "Fire");
-    case 2: return c.w.Text("work.job.2", "Handcraft");
-    case 3: return c.w.Text("work.job.3", "Logging");
-    case 4: return c.w.Text("work.job.4", "Element");
-    case 5: return c.w.Text("work.job.5", "Farming");
-    case 6: return c.w.Text("work.job.6", "Watering");
-    case 7: return c.w.Text("work.job.7", "Mining");
-    case 9: return c.w.Text("work.job.9", "Care");
-    case 11: return c.w.Text("work.job.11", "Forging");
+    case 1: return text.Text("work.job.1", "Fire");
+    case 2: return text.Text("work.job.2", "Handcraft");
+    case 3: return text.Text("work.job.3", "Logging");
+    case 4: return text.Text("work.job.4", "Element");
+    case 5: return text.Text("work.job.5", "Farming");
+    case 6: return text.Text("work.job.6", "Watering");
+    case 7: return text.Text("work.job.7", "Mining");
+    case 9: return text.Text("work.job.9", "Care");
+    case 11: return text.Text("work.job.11", "Forging");
     default: return std::to_string(job);
     }
 }
 
-std::string JobPlaces(const Context& c, int job) {
+std::string JobPlaces(const Localizer& text, int job) {
     switch (job) {
-    case 1: return c.w.Text("work.place.1", "furnace, cooking pot");
-    case 2: return c.w.Text("work.place.2", "workbench, spinning wheel, tannery, mill");
-    case 3: return c.w.Text("work.place.3", "orchard");
-    case 4: return c.w.Text("work.place.4", "resonance table, element furnace, altar, alchemy");
-    case 5: return c.w.Text("work.place.5", "farm lodge: sowing and harvest");
-    case 6: return c.w.Text("work.place.6", "farm lodge: watering");
-    case 7: return c.w.Text("work.place.7", "mines");
-    case 9: return c.w.Text("work.place.9", "hatchery, feeder");
-    case 11: return c.w.Text("work.place.11", "forge");
+    case 1: return text.Text("work.place.1", "furnace, cooking pot");
+    case 2: return text.Text("work.place.2", "workbench, spinning wheel, tannery, mill");
+    case 3: return text.Text("work.place.3", "orchard");
+    case 4: return text.Text("work.place.4", "resonance table, element furnace, altar, alchemy");
+    case 5: return text.Text("work.place.5", "farm lodge: sowing and harvest");
+    case 6: return text.Text("work.place.6", "farm lodge: watering");
+    case 7: return text.Text("work.place.7", "mines");
+    case 9: return text.Text("work.place.9", "hatchery, feeder");
+    case 11: return text.Text("work.place.11", "forge");
     default: return {};
     }
 }
@@ -34,7 +34,6 @@ void DrawWork(Context& c, const Json& snap) {
     const bool running = c.enabled_ui;
     const auto picks = s.workPicks;
     Wrapped(c, c.w.Text("work.conflict", "▲ Do not run it together with another capture or kill plugin"));
-    Wrapped(c, c.w.Text("work.hint", "The score is drawn when the kibo is caught; the higher, the faster it works. The ranges below follow the highest world level you have unlocked, not the one you are in"));
     // The world level the ranges are for: read from the game, or set by hand.
     const int detected = std::clamp(static_cast<int>(Num(snap, "worldLevel")), 0, 7);
     const int world = s.workWorld ? s.workWorld : std::clamp(detected, 1, 4);
@@ -51,9 +50,8 @@ void DrawWork(Context& c, const Json& snap) {
                          : c.w.Text("work.world_unknown", "Not detected yet, counted as world 1: enter the open world, or pick it yourself"));
     SliderInt(c, c.w.Text("set.work_min", "Work score to reach"), s.workMinScore, 0, 100);
     Check(c, c.w.Text("set.work_release", "Release those below it (cannot be undone)"), s.workRelease);
-    Wrapped(c, s.workRelease
-        ? c.w.Text("work.release_on", "Only this run's captures below the score are released. Specials, rare species, S aptitude, locked and working kibo are always kept")
-        : c.w.Text("work.release_off", "Nothing is released: those below the score are only listed in the overview"));
+    if (s.workRelease)
+        Wrapped(c, c.w.Text("work.release_on", "Only this run's captures below the score are released. Specials, rare species, S aptitude, locked and working kibo are always kept"));
 
     const std::vector<std::int32_t> maps = s.dualMap && Transferable(c.shown.world)
         ? std::vector<std::int32_t>(kRotation.begin(), kRotation.end()) : std::vector<std::int32_t>{c.shown.world};
@@ -76,10 +74,10 @@ void DrawWork(Context& c, const Json& snap) {
             c.work_without.push_back(row.job);
         }
     }
-    Wrapped(c, c.w.Text("work.auto_hint", "Replaces every tick: the T0 of each job on this map (both in the rotation), or its T1 where it has no T0"));
+    Wrapped(c, c.w.Text("work.auto_hint", "Replaces the ticks: the T0 of each job, or its T1 where it has no T0"));
     if (!c.work_without.empty()) {
         std::string names;
-        for (const auto without : c.work_without) names += (names.empty() ? "" : ", ") + JobName(c, without);
+        for (const auto without : c.work_without) names += (names.empty() ? "" : ", ") + JobName(c.text, without);
         Wrapped(c, c.w.Format("work.auto_without", "No good kibo here for: {0}", {names}));
     }
     // One job at a time, with the number of ticked kibo of each.
@@ -94,7 +92,7 @@ void DrawWork(Context& c, const Json& snap) {
             c.ui->table_next_column(c.ui->user);
             const auto count = std::count_if(s.workPicks.begin(), s.workPicks.end(),
                 [&](int pick) { return pick / route_capture::kWorkPickStep == jobs[i]; });
-            if (Selected(c, JobName(c, jobs[i]) + (count ? " (" + std::to_string(count) + ")" : "") + "##work-job" +
+            if (Selected(c, JobName(c.text, jobs[i]) + (count ? " (" + std::to_string(count) + ")" : "") + "##work-job" +
                                 std::to_string(jobs[i]), c.work_job == jobs[i]))
                 c.work_job = jobs[i];
         }
@@ -102,7 +100,7 @@ void DrawWork(Context& c, const Json& snap) {
     }
     const int job = c.work_job;
     const auto of_job = [job](int pick) { return pick / route_capture::kWorkPickStep == job; };
-    if (job) Text(c, c.w.Format("work.job_title", "{0} ({1})", {JobName(c, job), JobPlaces(c, job)}));
+    if (job) Text(c, c.w.Format("work.job_title", "{0} ({1})", {JobName(c.text, job), JobPlaces(c.text, job)}));
     // The kibo of this map come first; in the rotation those of both maps.
     std::vector<const route_capture::WorkKibo*> mine, away;
     for (const auto& row : c.work) if (row.job == job) (here(row) ? mine : away).push_back(&row);
@@ -110,7 +108,7 @@ void DrawWork(Context& c, const Json& snap) {
     const auto tick = [&](const route_capture::WorkKibo& row) {
         if (reaches(row) && s.workPicks.size() < kMaximumWorkPicks) s.workPicks.push_back(row.Pick());
     };
-    if (Button(c, c.w.Format("work.all", "Tick all {0} on this map", {JobName(c, job)}) + "##work-all", !running && job)) {
+    if (Button(c, c.w.Format("work.all", "Tick all {0} on this map", {JobName(c.text, job)}) + "##work-all", !running && job)) {
         std::erase_if(s.workPicks, of_job);
         for (std::size_t i{}; i < mine.size() && (i < kShown || c.work_all); ++i) tick(*mine[i]);
     }
@@ -120,7 +118,7 @@ void DrawWork(Context& c, const Json& snap) {
         for (const auto* row : mine) if (row->Tier() < 2) tick(*row);
     }
     if (WindowWidth(c) >= 520) SameLine(c);
-    if (Button(c, c.w.Format("work.clear", "Clear {0}", {JobName(c, job)}) + "##work-clear",
+    if (Button(c, c.w.Format("work.clear", "Clear {0}", {JobName(c.text, job)}) + "##work-clear",
                !running && std::any_of(s.workPicks.begin(), s.workPicks.end(), of_job)))
         std::erase_if(s.workPicks, of_job);
     SameLine(c);
@@ -130,7 +128,7 @@ void DrawWork(Context& c, const Json& snap) {
     const bool on_map = !mine.empty();
     if (c.shown.world_ready && job && std::none_of(mine.begin(), mine.end(), [&](const auto* row) { return reaches(*row); }))
         Wrapped(c, c.w.Format("work.none_here", "▲ No {0} kibo of this map can reach {1}: catch them on another map",
-            {JobName(c, job), std::to_string(s.workMinScore)}));
+            {JobName(c.text, job), std::to_string(s.workMinScore)}));
     const bool tw = c.text.Locale() == "zh-TW";
     const auto list = [&](const std::vector<const route_capture::WorkKibo*>& rows, std::size_t shown) {
         std::size_t rank{};
@@ -194,7 +192,7 @@ void DrawWorkOverview(Context& c, const Json& snap) {
     for (const auto& row : list) {
         c.ui->table_next_row(c.ui->user);
         Cell(c, Str(row, "name"));
-        Cell(c, JobName(c, static_cast<int>(Num(row, "job"))));
+        Cell(c, JobName(c.text, static_cast<int>(Num(row, "job"))));
         Cell(c, std::to_string(static_cast<int>(Num(row, "score"))));
         const auto state = Str(row, "state");
         Cell(c, state == "passed" ? c.w.Text("work.state.passed", "At the mark")
