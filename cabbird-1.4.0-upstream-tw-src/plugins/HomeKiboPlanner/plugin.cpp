@@ -2,6 +2,7 @@
 // rank candidates per station in a Worker task, and show the result.
 #include "home_data.hpp"
 #include "home_dispatch.hpp"
+#include "home_feed.hpp"
 #include "home_mcp.hpp"
 #include "home_scan.hpp"
 
@@ -94,6 +95,24 @@ struct Context {
     std::mutex diagnostic_io;
     std::string mcp_url;
     std::vector<Diagnostic> diagnostics;
+    // Feeding round. `feed` belongs to the update callback; the window reads `feed_view` and
+    // leaves its wishes in the atomics.
+    home_kibo::FeedRound feed;
+    std::chrono::steady_clock::time_point feed_read_at{};
+    std::atomic_bool feed_active{false};
+    std::atomic_bool feed_auto{false};
+    std::atomic_int feed_food{0};
+    std::atomic_bool feed_read{false};
+    enum class FeedWish { None, Begin, Cancel, PutBack, Forget };
+    std::atomic<FeedWish> feed_wish{FeedWish::None};
+    struct FeedView {
+        home_kibo::FeedStage stage{};
+        std::string result;
+        std::size_t waiting{};
+        home_kibo::FeedTable table;
+    };
+    std::mutex feed_mutex;
+    FeedView feed_view;
 };
 
 const char* SlotKey(std::string_view slot) {
@@ -1121,8 +1140,162 @@ void UpdatePlanner(Context& c) {
     if (!Succeeded(status) && c.phase.load() == kScanning) FailScan(c, "lua-api");
 }
 
+struct FeedCall {
+    Context* context{};
+    home_kibo::FeedTable* table{};
+    const std::vector<home_kibo::FeedFood>* items{};
+    unsigned guid{};
+    bool add{};
+    bool ok{};
+    std::string error;
+};
+
+CabbirdStatusV1 CABBIRD_CALL FeedTask(void* user, const CabbirdIl2CppApiV1* api) noexcept {
+    auto& call = *static_cast<FeedCall*>(user);
+    if (!api) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    try {
+        call.ok = call.table ? home_kibo::ReadFeedTable(*api, *call.table, call.error)
+                             : home_kibo::MoveFood(*api, call.guid, call.add, *call.items, call.error);
+        return cabbird::sdk::Ok();
+    } catch (...) {
+        return Status(CABBIRD_STATUS_V1_FAILED);
+    }
+}
+
+void BeginSteps(Context& c, std::vector<home_kibo::DispatchStep> steps);
+
+constexpr const char* kFeedRestoreFile = "feed-restore.json";
+
+void SaveFeedSteps(Context& c, const std::vector<home_kibo::DispatchStep>& steps) {
+    Json list = Json::array();
+    for (const auto& step : steps)
+        list.push_back({{"pet", step.petGuid}, {"petName", step.petName}, {"limit", step.homeLimit},
+                        {"build", step.buildGuid}, {"buildValue", step.buildGuidValue},
+                        {"buildName", step.buildName}, {"labor", step.labor}});
+    WriteDiagnostic(c, kFeedRestoreFile, list.dump());
+}
+
+std::vector<home_kibo::DispatchStep> LoadFeedSteps(const Context& c) noexcept {
+    try {
+        std::vector<home_kibo::DispatchStep> steps;
+        std::ifstream file(std::filesystem::path(c.directory) / kFeedRestoreFile, std::ios::binary);
+        const auto list = Json::parse(file, nullptr, false);
+        if (!list.is_array()) return {};
+        for (const auto& item : list) {
+            home_kibo::DispatchStep step;
+            step.petGuid = item.at("pet").get<std::string>();
+            step.petName = item.at("petName").get<std::string>();
+            step.homeLimit = item.at("limit").get<int>();
+            step.buildGuid = item.at("build").get<std::string>();
+            step.buildGuidValue = item.at("buildValue").get<unsigned>();
+            step.buildName = item.at("buildName").get<std::string>();
+            step.labor = item.at("labor").get<int>();
+            step.petStatus = 0;
+            step.slot = "station";
+            steps.push_back(std::move(step));
+        }
+        return steps;
+    } catch (...) {
+        return {};
+    }
+}
+
+class FeedBridge final : public home_kibo::FeedHost {
+public:
+    explicit FeedBridge(Context& context) : c_(context) {}
+
+    bool Ready() override {
+        const int phase = c_.phase.load();
+        return (phase == kReady || phase == kFailed) && c_.action.load() == Action::None &&
+               !c_.dispatch_after_scan && !c_.requested.load() && c_.dispatch_state.load() != 1 &&
+               !c_.dispatch_reconcile_pending.load() &&
+               c_.rescan_at == std::chrono::steady_clock::time_point{};
+    }
+    void Rescan() override {
+        c_.dispatch_state.store(0);
+        c_.requested.store(true);
+    }
+    std::shared_ptr<const Snapshot> Current() override {
+        return c_.phase.load() == kReady ? c_.snapshot.load() : nullptr;
+    }
+    void Run(std::vector<home_kibo::DispatchStep> steps) override {
+        c_.clearing.store(false);
+        BeginSteps(c_, std::move(steps));
+    }
+    bool Read(home_kibo::FeedTable& table, std::string& error) override {
+        FeedCall call;
+        call.table = &table;
+        return Call(call, error);
+    }
+    bool Move(unsigned table, bool add, const std::vector<home_kibo::FeedFood>& items,
+              std::string& error) override {
+        FeedCall call;
+        call.items = &items;
+        call.guid = table;
+        call.add = add;
+        const bool sent = Call(call, error);
+        std::string log;
+        for (const auto& item : items)
+            log += (log.empty() ? "" : ",") + std::to_string(item.id) + ":" + std::to_string(item.count);
+        AppendLog(c_, std::string("{\"phase\":\"feed-") + (add ? "add" : "take") + "\",\"table\":" +
+                          std::to_string(table) + ",\"items\":\"" + log + "\",\"sent\":" +
+                          (sent ? "true" : "false") + "}");
+        return sent;
+    }
+    void Save(const std::vector<home_kibo::DispatchStep>& steps) override { SaveFeedSteps(c_, steps); }
+
+private:
+    bool Call(FeedCall& call, std::string& error) {
+        call.context = &c_;
+        if (!Succeeded(c_.il2cpp->with_runtime(c_.il2cpp->user, FeedTask, &call))) {
+            error = "lua-api";
+            return false;
+        }
+        if (!call.ok) error = call.error.empty() ? "lua" : call.error;
+        return call.ok;
+    }
+    Context& c_;
+};
+
+void UpdateFeeding(Context& c) {
+    const auto now = std::chrono::steady_clock::now();
+    FeedBridge bridge(c);
+    switch (c.feed_wish.exchange(Context::FeedWish::None)) {
+    case Context::FeedWish::Begin: c.feed.Begin(); break;
+    case Context::FeedWish::Cancel: c.feed.Cancel(); break;
+    case Context::FeedWish::PutBack: c.feed.PutBack(); break;
+    case Context::FeedWish::Forget:
+        c.feed.Forget();
+        if (!c.feed.Active()) SaveFeedSteps(c, {});
+        break;
+    default: break;
+    }
+    c.feed.Tick(bridge, c.feed_auto.load(), c.feed_food.load(), now);
+    const bool active = c.feed.Active();
+    c.feed_active.store(active);
+    std::optional<home_kibo::FeedTable> shown;
+    if (c.feed_read.load() && now >= c.feed_read_at && bridge.Ready()) {
+        c.feed_read.store(false);
+        c.feed_read_at = now + std::chrono::seconds(2);
+        home_kibo::FeedTable table;
+        std::string error;
+        if (bridge.Read(table, error)) shown = std::move(table);
+        else QueueDiagnostic(c, "feed-error.txt", error);
+    }
+    std::lock_guard lock(c.feed_mutex);
+    c.feed_view.stage = c.feed.Stage();
+    c.feed_view.result = c.feed.Result();
+    c.feed_view.waiting = active ? 0 : c.feed.Waiting();
+    if (shown) c.feed_view.table = std::move(*shown);
+    else if (active) c.feed_view.table = c.feed.Table();
+}
+
 void CABBIRD_CALL Update(void* raw, double) noexcept {
     auto& c = *static_cast<Context*>(raw);
+    try {
+        UpdateFeeding(c);
+    } catch (...) {
+    }
     try {
         UpdatePlanner(c);
     } catch (...) {
@@ -1162,6 +1335,10 @@ void StartDispatch(Context& c, Action action) {
         c.dispatch_state.store(pending ? 5 : 4);
         return;
     }
+    BeginSteps(c, std::move(steps));
+}
+
+void BeginSteps(Context& c, std::vector<home_kibo::DispatchStep> steps) {
     {
         std::lock_guard lock(c.dispatch_mutex);
         c.dispatch_steps = std::move(steps);
@@ -1244,7 +1421,7 @@ CabbirdStatusV1 Reply(CabbirdWebResponseV1* response, std::uint32_t status, std:
 
 bool CanRequestAction(Context& c) {
     const int phase = c.phase.load();
-    return c.action.load() == Action::None && phase != kScanning && phase != kParsing &&
+    return !c.feed_active.load() && c.action.load() == Action::None && phase != kScanning && phase != kParsing &&
         !c.requested.load() && c.dispatch_state.load() != 1 && !c.dispatch_reconcile_pending.load();
 }
 
@@ -1261,13 +1438,17 @@ bool RequestAction(Context& c, Action action) {
     return true;
 }
 
+bool QueueSettings(Context& c, const PlanOptions& options) {
+    return c.config.Queue(Json{{"lean", options.lean}, {"mill", options.mill}, {"hatch", options.hatch},
+                               {"preferRefund", options.preferRefund}, {"preserveRanch", options.preserveRanch},
+                               {"feed", c.feed_auto.load() ? 1 : 0}, {"feedFood", c.feed_food.load()}});
+}
+
 bool SetPlanOptions(Context& c, PlanOptions options) {
     std::lock_guard lock(c.options_mutex);
     if (!CanRequestAction(c)) return false;
     if (c.options == options) return true;
-    if (!c.config.Queue(Json{{"lean", options.lean}, {"mill", options.mill}, {"hatch", options.hatch},
-                             {"preferRefund", options.preferRefund}, {"preserveRanch", options.preserveRanch}}))
-        return false;
+    if (!QueueSettings(c, options)) return false;
     c.options = options;
     c.action.store(Action::Refresh);
     return true;
@@ -1354,6 +1535,117 @@ void RegisterMcp(Context& c) {
         size < 2 || size > url.size()) return;
     url.resize(size - 1);
     c.mcp_url = std::move(url);
+}
+
+std::string FoodName(Context& c, int id) {
+    return std::string(c.text.Text("food." + std::to_string(id), "#" + std::to_string(id)));
+}
+
+std::string FeedResult(Context& c, const std::string& result) {
+    if (result == "done") return std::string(c.text.Text("feed.result.done", "Feeding round finished"));
+    if (result == "cancelled") return std::string(c.text.Text("feed.result.cancelled", "Feeding round stopped"));
+    if (result == "full") return std::string(c.text.Text("feed.result.full", "Every Kibo is already full"));
+    if (result == "food") return std::string(c.text.Text("feed.result.food", "Choose a food you have in the bag first"));
+    if (result == "scan") return std::string(c.text.Text("feed.result.scan", "Homestead data could not be read"));
+    if (result == "nobody") return std::string(c.text.Text("feed.result.nobody", "No stationed Kibo needs food"));
+    if (result == "withdraw") return std::string(c.text.Text("feed.result.withdraw", "A crafting Kibo could not be withdrawn; no food was served"));
+    if (result == "timeout") return std::string(c.text.Text("feed.result.timeout", "Not every Kibo finished eating in 15 minutes; the food was taken back"));
+    if (result == "short") return std::string(c.text.Text("feed.result.short", "The food ran out before every Kibo was full"));
+    if (result == "leftover") return std::string(c.text.Text("feed.result.leftover", "Food is still on the dining table; take it back in the game"));
+    if (result == "restore") return std::string(c.text.Text("feed.result.restore", "Some crafting Kibo could not be put back"));
+    if (result == "no-table") return std::string(c.text.Text("feed.result.no-table", "No dining table was found in the homestead"));
+    return Format(c.text, "feed.result.failed", "Feeding stopped: {0}", {result});
+}
+
+const char* FeedStageEnglish(home_kibo::FeedStage stage) {
+    switch (stage) {
+    case home_kibo::FeedStage::Scanning: return "Reading the current placements";
+    case home_kibo::FeedStage::Withdrawing: return "Withdrawing crafting Kibo";
+    case home_kibo::FeedStage::Serving: return "Serving food";
+    case home_kibo::FeedStage::Eating: return "Waiting for Kibo to eat";
+    case home_kibo::FeedStage::Clearing: return "Taking back leftover food";
+    default: return "Putting crafting Kibo back";
+    }
+}
+const char* FeedStageKey(home_kibo::FeedStage stage) {
+    switch (stage) {
+    case home_kibo::FeedStage::Scanning: return "feed.stage.scanning";
+    case home_kibo::FeedStage::Withdrawing: return "feed.stage.withdrawing";
+    case home_kibo::FeedStage::Serving: return "feed.stage.serving";
+    case home_kibo::FeedStage::Eating: return "feed.stage.eating";
+    case home_kibo::FeedStage::Clearing: return "feed.stage.clearing";
+    default: return "feed.stage.restoring";
+    }
+}
+
+void DrawFeeding(Context& c) {
+    const auto* ui = c.ui;
+    if (!ui->checkbox) return;
+    Context::FeedView view;
+    {
+        std::lock_guard lock(c.feed_mutex);
+        view = c.feed_view;
+    }
+    const auto button = [&](std::string_view key, std::string_view english, const char* id) {
+        return ui->button(ui->user, StringView(std::string(c.text.Text(key, english)) + id), 0.0F, 0.0F) != 0;
+    };
+    const auto save = [&] {
+        std::lock_guard lock(c.options_mutex);
+        static_cast<void>(QueueSettings(c, c.options));
+    };
+    if (ui->separator) ui->separator(ui->user);
+    int automatic = c.feed_auto.load() ? 1 : 0;
+    if (ui->checkbox(ui->user, StringView(c.text.Text("feed.auto", "Feed hungry Kibo automatically (experimental)")),
+                     &automatic)) {
+        c.feed_auto.store(automatic != 0);
+        save();
+    }
+    ui->text_wrapped(ui->user, StringView(c.text.Text("feed.help",
+        "Withdraws the crafting Kibo, serves the chosen food to the rest, takes the leftovers back and returns the "
+        "crafting Kibo. The round takes over homestead placements while it runs.")));
+    if (view.stage != home_kibo::FeedStage::Idle) {
+        ui->text(ui->user, StringView(c.text.Text(FeedStageKey(view.stage), FeedStageEnglish(view.stage))));
+        if (button("feed.cancel", "Stop and put crafting Kibo back", "###feed-cancel"))
+            c.feed_wish.store(Context::FeedWish::Cancel);
+        return;
+    }
+    const int food = c.feed_food.load();
+    const auto name = food > 0 ? FoodName(c, food) : std::string(c.text.Text("feed.none", "not chosen"));
+    const bool popups = ui->open_popup && ui->begin_popup_modal && ui->end_popup && ui->close_current_popup;
+    ui->text(ui->user, StringView(Format(c.text, "feed.food", "Food: {0}", {name})));
+    if (popups && button("feed.choose", "Choose food", "###feed-choose")) {
+        c.feed_read.store(true);
+        ui->open_popup(ui->user, StringView("###feed-foods"));
+    }
+    if (CanRequestAction(c) && button("feed.begin", "Run one feeding round now", "###feed-begin"))
+        c.feed_wish.store(Context::FeedWish::Begin);
+    if (view.waiting > 0) {
+        ui->text_wrapped(ui->user, StringView(Format(c.text, "feed.waiting",
+            "{0} crafting Kibo were left in the warehouse", {std::to_string(view.waiting)})));
+        if (button("feed.put-back", "Put them back", "###feed-put-back")) c.feed_wish.store(Context::FeedWish::PutBack);
+        if (button("feed.forget", "Leave them", "###feed-forget")) c.feed_wish.store(Context::FeedWish::Forget);
+    }
+    if (!view.result.empty()) ui->text_wrapped(ui->user, StringView(FeedResult(c, view.result)));
+    if (!popups) return;
+    int open = 1;
+    const auto title = std::string(c.text.Text("feed.choose", "Choose food")) + "###feed-foods";
+    if (!ui->begin_popup_modal(ui->user, StringView(title), &open, 0)) return;
+    struct EndPopup {
+        const CabbirdUiServiceV1* service;
+        ~EndPopup() { service->end_popup(service->user); }
+    } end{ui};
+    if (view.table.bag.empty())
+        ui->text(ui->user, StringView(c.text.Text("feed.empty", "No food a Kibo eats was found in the bag")));
+    for (const auto& item : view.table.bag) {
+        const auto label = Format(c.text, "feed.item", "{0} x{1} (+{2} each)",
+            {FoodName(c, item.id), std::to_string(item.count), std::to_string(home_kibo::FoodScore(item.id))}) +
+            "###feed-food-" + std::to_string(item.id);
+        if (!ui->button(ui->user, StringView(label), 0.0F, 0.0F)) continue;
+        c.feed_food.store(item.id);
+        save();
+        ui->close_current_popup(ui->user);
+    }
+    if (button("feed.close", "Close", "###feed-close")) ui->close_current_popup(ui->user);
 }
 
 void DrawContent(Context& c) {
@@ -1504,6 +1796,7 @@ void DrawContent(Context& c) {
             : Format(c.text, "status.dispatch-progress", "Dispatching {0}/{1}", {current, count});
         ui->text(ui->user, StringView(progress));
     }
+    DrawFeeding(c);
     if (snapshot->rows.empty()) {
         ui->text(ui->user, StringView(c.text.Text("status.empty", "No station could be ranked")));
         return;
@@ -1596,6 +1889,8 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         auto schema = ObjectSchema({{"lean", ToggleSchema()}, {"mill", ToggleSchema()}, {"hatch", ToggleSchema()}});
         schema["properties"]["preferRefund"] = ToggleSchema();
         schema["properties"]["preserveRanch"] = ToggleSchema();
+        schema["properties"]["feed"] = ToggleSchema();
+        schema["properties"]["feedFood"] = Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 2147483647}};
         const auto bound = c->config.Bind(host, "home-kibo-planner-settings", schema);
         if (!Succeeded(bound)) return bound;
         try {
@@ -1606,6 +1901,9 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 };
                 c->options = {flag("lean"), flag("mill"), flag("hatch"), flag("preferRefund"),
                               !saved->contains("preserveRanch") || flag("preserveRanch")};
+                c->feed_auto.store(flag("feed"));
+                if (const auto food = saved->find("feedFood"); food != saved->end() && food->is_number_integer())
+                    c->feed_food.store(food->get<int>());
             }
         } catch (...) {
             if (c->core && c->core->log)
@@ -1628,6 +1926,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
                 c->directory = std::u8string(reinterpret_cast<const char8_t*>(buffer), length);
             }
         }
+        if (!c->directory.empty()) c->feed.Resume(LoadFeedSteps(*c));
         c->next_auto_scan = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         *output = c.release();
         return cabbird::sdk::Ok();
@@ -1707,6 +2006,10 @@ CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
         c.dispatch_reconciled_total.store(0);
         c.clearing.store(false);
         c.clear_remaining.store(-1);
+        c.feed = {};
+        if (!c.directory.empty()) c.feed.Resume(LoadFeedSteps(c));
+        c.feed_active.store(false);
+        c.feed_wish.store(Context::FeedWish::None);
         {
             std::lock_guard lock(c.diagnostic_mutex);
             c.diagnostics.clear();

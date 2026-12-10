@@ -63,9 +63,10 @@ struct Resume {
     int enabled{1};
     int running{0};
     std::vector<QueueEntry> remaining;  // manual targets: what the run still had to order
+    int mode{-1};                       // the mode of the run; -1: saved before it was kept
     bool operator==(const Resume&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, running, remaining)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, running, remaining, mode)
 
 class Panel final {
     static constexpr std::size_t kFilterCapacity = 64;
@@ -117,8 +118,11 @@ public:
                 resumeSaved_ = loaded;
                 resumeEnabled_.store(loaded.enabled != 0);
                 auto run = settings_;
+                // The mode the run had, not one picked since: a list run would mill every crop.
+                if (loaded.mode >= 0) run.mode = loaded.mode;
                 if (run.mode == 0) run.queue = loaded.remaining;
-                if (loaded.enabled && loaded.running && (run.mode == 1 || !run.queue.empty()) && Valid(run)) resumeRun_ = run;
+                // A manual run with every target ordered still has its output to collect.
+                if (loaded.enabled && loaded.running && Valid(run)) resumeRun_ = run;
             }
         } catch (...) {
             Log("invalid saved mill run; not picking it up");
@@ -202,7 +206,8 @@ private:
     static Json ResumeSchema() {
         const Json entry = ObjectSchema({{"crop", IntegerSchema(1, kMaximumItem)}, {"units", IntegerSchema(1, kMaximumUnits)}});
         return ObjectSchema({{"enabled", ToggleSchema()}, {"running", ToggleSchema()},
-                             {"remaining", {{"type", "array"}, {"maxItems", kMaximumEntries}, {"items", entry}}}});
+                             {"remaining", {{"type", "array"}, {"maxItems", kMaximumEntries}, {"items", entry}}},
+                             {"mode", IntegerSchema(-1, 1)}});
     }
     static bool Valid(const Settings& s) {
         const auto item = [](int id) { return id >= 1 && id <= kMaximumItem; };
@@ -310,7 +315,7 @@ private:
     void SaveResume() {
         if (resumeRun_) return;  // the last session's run is not picked up yet: keep it
         const bool enabled = resumeEnabled_.load();
-        Resume state{enabled ? 1 : 0, enabled && running_ ? 1 : 0, {}};
+        Resume state{enabled ? 1 : 0, enabled && running_ ? 1 : 0, {}, enabled && running_ ? run_.mode : -1};
         if (state.running && run_.mode == 0)
             for (const auto& [crop, units] : local_.remaining) {
                 if (units <= 0 || state.remaining.size() >= kMaximumEntries) continue;
@@ -395,6 +400,8 @@ private:
             if (!api || api->struct_size < sizeof(*api) || api->api_version != 2) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
             Runtime runtime(*api, &p.metadata_);
             const auto now = Clock::now();
+            // First: a game that cannot be read yet (before the login) must not keep a run the player gave up.
+            if (!p.resumeEnabled_.load()) p.resumeRun_.reset();
             try {
                 native::Require(p.layoutError_.empty(), p.layoutError_);
                 // One by one: a failed refresh must not drop a stop queued behind it.
@@ -402,7 +409,6 @@ private:
                 for (const auto& command : p.work_)
                     try { p.Execute(runtime, command); } catch (...) { if (!failed) failed = std::current_exception(); }
                 if (failed) std::rethrow_exception(failed);
-                if (p.resumeRun_ && !p.resumeEnabled_.load()) p.resumeRun_.reset();
                 if (p.resumeRun_ && !p.running_ && now >= p.resumeNext_) {
                     // Throws until the game can be read after the login; tried again a little later.
                     p.resumeNext_ = now + 5s;
@@ -528,6 +534,7 @@ private:
         if (ui_->checkbox(ui_->user, StringView(T("mill.option.resume", "Continue a running task after the next login")), &resume)) {
             resumeEnabled_.store(resume != 0);
             Send(Kind::Refresh);  // the game side saves the new choice
+            Exchange();           // now: the tab may close next
         }
         if (shown_.noMill) Text(T("mill.status.no_mill", "No stone mill in the home"));
         for (const auto& mill : shown_.mills)

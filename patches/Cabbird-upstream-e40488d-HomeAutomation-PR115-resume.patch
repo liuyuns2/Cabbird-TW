@@ -67,7 +67,7 @@ index 115b40d..1e6f4a4 100644
    "api": {
      "major": 1,
 diff --git a/plugins/HomeAutomation/mill_panel.hpp b/plugins/HomeAutomation/mill_panel.hpp
-index ef43bc0..51c6aef 100644
+index ef43bc0..87f605f 100644
 --- a/plugins/HomeAutomation/mill_panel.hpp
 +++ b/plugins/HomeAutomation/mill_panel.hpp
 @@ -6,6 +6,7 @@
@@ -122,7 +122,7 @@ index ef43bc0..51c6aef 100644
          std::vector<Recipe> recipes;
          std::vector<Item> items;
          std::vector<Mill> mills;
-@@ -96,6 +109,20 @@ public:
+@@ -96,6 +109,22 @@ public:
          } catch (...) {
              Log("invalid saved mill settings; using defaults");
          }
@@ -135,7 +135,9 @@ index ef43bc0..51c6aef 100644
 +                resumeEnabled_.store(loaded.enabled != 0);
 +                auto run = settings_;
 +                if (run.mode == 0) run.queue = loaded.remaining;
-+                if (loaded.enabled && loaded.running && (run.mode == 1 || !run.queue.empty()) && Valid(run)) resumeRun_ = run;
++                // With nothing left to order, a run that collects still has products to pick up.
++                if (loaded.enabled && loaded.running && (run.mode == 1 || !run.queue.empty() || run.autoCollect) && Valid(run))
++                    resumeRun_ = run;
 +            }
 +        } catch (...) {
 +            Log("invalid saved mill run; not picking it up");
@@ -143,17 +145,18 @@ index ef43bc0..51c6aef 100644
          const auto profile = sdk::LoadProfile(sdk::Host(host), "compatibility.profile.json",
              {"ap", "GameAssembly.dll", "il2cpp", "cabbird.home.v2"});
          if (profile) {
-@@ -116,7 +143,8 @@ public:
+@@ -116,7 +145,9 @@ public:
              work_.insert(work_.end(), inbox_.begin(), inbox_.end());
              inbox_.clear();
          }
 -        if (work_.empty() && !(running_ && Clock::now() >= nextTick_)) return;
 +        const auto now = Clock::now();
-+        if (work_.empty() && !(running_ && now >= nextTick_) && !(resumeRun_ && now >= resumeNext_)) return;
++        // A layout error keeps the last session's run for a build that can read the home.
++        if (work_.empty() && !(running_ && now >= nextTick_) && !(resumeRun_ && layoutError_.empty() && now >= resumeNext_)) return;
          static_cast<void>(il2cpp->with_runtime_v2(il2cpp->user, Work, this));
          std::scoped_lock guard(lock_);
          status_ = local_;
-@@ -153,7 +181,10 @@ public:
+@@ -153,7 +184,10 @@ public:
      }
  
      // Lifecycle domain.
@@ -165,7 +168,7 @@ index ef43bc0..51c6aef 100644
  
  private:
      static Json IntegerSchema(std::int64_t low, std::int64_t high) {
-@@ -168,6 +199,11 @@ private:
+@@ -168,6 +202,11 @@ private:
                               {"keepWatching", ToggleSchema()}, {"interval", NumberSchema(kInterval.low, kInterval.high)},
                               {"confirmWait", NumberSchema(kConfirmWait.low, kConfirmWait.high)}});
      }
@@ -177,7 +180,7 @@ index ef43bc0..51c6aef 100644
      static bool Valid(const Settings& s) {
          const auto item = [](int id) { return id >= 1 && id <= kMaximumItem; };
          return (s.mode == 0 || s.mode == 1) && (s.listMode == 0 || s.listMode == 1) && s.listed.size() <= kMaximumEntries &&
-@@ -253,8 +289,10 @@ private:
+@@ -253,8 +292,10 @@ private:
          running_ = false;
          if (!message.empty()) Note(std::move(message));
      }
@@ -189,7 +192,7 @@ index ef43bc0..51c6aef 100644
          native_.Reset();
          ReadRecipes(r);
          local_.remaining.clear();
-@@ -264,8 +302,23 @@ private:
+@@ -264,8 +305,23 @@ private:
          local_.ordered = local_.collects = 0;
          running_ = true;
          nextTick_ = {};
@@ -215,7 +218,7 @@ index ef43bc0..51c6aef 100644
      }
      void Tick(Runtime& r) {
          const auto result = native_.Tick(r, layout_, Jobs(), run_.reserve, run_.autoCollect != 0, run_.confirmWait);
-@@ -284,9 +337,18 @@ private:
+@@ -284,9 +340,18 @@ private:
          ReadRecipes(r);
          ReadMills(r);
          if (result.outcome == Outcome::NoMill) {
@@ -234,7 +237,7 @@ index ef43bc0..51c6aef 100644
          // Nothing to order until the mill finishes: sleep until then (output is collected in one go).
          // A watching list run keeps its interval instead, so newly harvested crops are ordered soon.
          const bool watching = result.outcome == Outcome::Idle && run_.mode == 1 && run_.keepWatching;
-@@ -310,10 +372,12 @@ private:
+@@ -310,10 +375,12 @@ private:
      void Execute(Runtime& r, const Command& command) {
          switch (command.kind) {
          case Kind::Start:
@@ -248,11 +251,19 @@ index ef43bc0..51c6aef 100644
              if (running_) Halt(T("mill.log.stopped", "Stopped"));
              return;
          case Kind::Refresh:
-@@ -338,6 +402,14 @@ private:
+@@ -331,6 +398,8 @@ private:
+             if (!api || api->struct_size < sizeof(*api) || api->api_version != 2) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+             Runtime runtime(*api, &p.metadata_);
+             const auto now = Clock::now();
++            // Ahead of the commands: a refresh that fails while the game logs in must not keep a run the player let go.
++            if (p.resumeRun_ && !p.resumeEnabled_.load()) p.resumeRun_.reset();
+             try {
+                 native::Require(p.layoutError_.empty(), p.layoutError_);
+                 // One by one: a failed refresh must not drop a stop queued behind it.
+@@ -338,6 +407,13 @@ private:
                  for (const auto& command : p.work_)
                      try { p.Execute(runtime, command); } catch (...) { if (!failed) failed = std::current_exception(); }
                  if (failed) std::rethrow_exception(failed);
-+                if (p.resumeRun_ && !p.resumeEnabled_.load()) p.resumeRun_.reset();
 +                if (p.resumeRun_ && !p.running_ && now >= p.resumeNext_) {
 +                    // Throws until the game can be read after the login; tried again a little later.
 +                    p.resumeNext_ = now + 5s;
@@ -263,7 +274,7 @@ index ef43bc0..51c6aef 100644
                  if (p.running_ && now >= p.nextTick_) {
                      p.nextTick_ = now + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(p.run_.interval));
                      p.Tick(runtime);
-@@ -350,6 +422,8 @@ private:
+@@ -350,6 +426,8 @@ private:
              }
              p.work_.clear();
              p.local_.running = p.running_;
@@ -272,7 +283,7 @@ index ef43bc0..51c6aef 100644
              ++p.local_.version;
              return sdk::Ok();
          } catch (...) {
-@@ -361,7 +435,7 @@ private:
+@@ -361,7 +439,7 @@ private:
      // ------------------------------------------------------------------------------------------
      // Render domain
  
@@ -281,7 +292,7 @@ index ef43bc0..51c6aef 100644
      void Exchange() {
          std::unique_lock guard(lock_, std::try_to_lock);
          if (!guard) return;
-@@ -446,6 +520,15 @@ private:
+@@ -446,6 +524,16 @@ private:
              Text(F("mill.status.running", "Running, {0} ordered, collected {1} times",
                     {std::to_string(shown_.ordered), std::to_string(shown_.collects)}));
          }
@@ -293,11 +304,12 @@ index ef43bc0..51c6aef 100644
 +        if (ui_->checkbox(ui_->user, StringView(T("mill.option.resume", "Continue a running task after the next login")), &resume)) {
 +            resumeEnabled_.store(resume != 0);
 +            Send(Kind::Refresh);  // the game side saves the new choice
++            Exchange();
 +        }
          if (shown_.noMill) Text(T("mill.status.no_mill", "No stone mill in the home"));
          for (const auto& mill : shown_.mills)
              Text(F("mill.status.mill", "Mill queue {0}/{1}, {2} in production, {3} ready",
-@@ -609,6 +692,12 @@ private:
+@@ -609,6 +697,12 @@ private:
      const CabbirdCoreServiceV1* core_{};
      const CabbirdUiServiceV1* ui_{};
      ConfigStore config_;
@@ -323,7 +335,7 @@ index b252a1b..f754af0 100644
      return Ok();
  }
 diff --git a/plugins/HomeAutomation/workshop_panel.hpp b/plugins/HomeAutomation/workshop_panel.hpp
-index 7b05a2e..5eb2759 100644
+index 7b05a2e..d278bab 100644
 --- a/plugins/HomeAutomation/workshop_panel.hpp
 +++ b/plugins/HomeAutomation/workshop_panel.hpp
 @@ -7,6 +7,7 @@
@@ -342,7 +354,15 @@ index 7b05a2e..5eb2759 100644
  #include <chrono>
  #include <cstdint>
  #include <ctime>
-@@ -52,6 +54,15 @@ struct GoodsJob {
+@@ -23,6 +25,7 @@
+ #include <exception>
+ #include <map>
+ #include <mutex>
++#include <optional>
+ #include <set>
+ #include <span>
+ #include <string>
+@@ -52,6 +55,16 @@ struct GoodsJob {
  };
  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(GoodsJob, recipe, units)
  
@@ -351,22 +371,25 @@ index 7b05a2e..5eb2759 100644
 +    int enabled{1};
 +    int hatch{0}, cook{0}, goods{0};
 +    std::vector<GoodsJob> cookLeft, goodsLeft;  // recipe and units each run still had to order
++    std::vector<int> rising;                     // rising mode: the rising goods the goods left belong to
 +    bool operator==(const Resume&) const = default;
 +};
-+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, hatch, cook, goods, cookLeft, goodsLeft)
++NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Resume, enabled, hatch, cook, goods, cookLeft, goodsLeft, rising)
 +
  struct Settings {
      std::vector<int> eggKinds;  // in priority order
      int hatchCollect{1};
-@@ -81,6 +92,7 @@ class Panel final {
+@@ -81,7 +94,9 @@ class Panel final {
          Kind kind{};
          Settings settings;
          int detail{};  // Refresh: the cooking recipe whose materials are shown
 +        bool resumed{};  // Start: picked up from the last session
      };
++    struct Home { bool seen{}, waiting{}; };  // a run's sites: worked with once; gone now, waiting for the home to load
      struct Shared {
          bool hatching{}, cooking{}, crafting{};
-@@ -115,6 +127,13 @@ public:
+         std::vector<Stake> stakes;
+@@ -115,6 +130,13 @@ public:
          } catch (...) {
              Log("invalid saved workshop settings; using defaults");
          }
@@ -380,18 +403,17 @@ index 7b05a2e..5eb2759 100644
          const auto profile = sdk::LoadProfile(sdk::Host(host), "compatibility.profile.json",
              {"ap", "GameAssembly.dll", "il2cpp", "cabbird.home.v2"});
          if (profile) {
-@@ -135,6 +154,11 @@ public:
+@@ -135,7 +157,9 @@ public:
              work_.insert(work_.end(), inbox_.begin(), inbox_.end());
              inbox_.clear();
          }
-+        if (!resumed_.empty()) {
-+            // Ahead of anything the player asked meanwhile, so a start or stop of theirs still wins.
-+            work_.insert(work_.begin(), resumed_.begin(), resumed_.end());
-+            resumed_.clear();
-+        }
-         if (work_.empty() && !(Running() && Clock::now() >= nextTick_)) return;
+-        if (work_.empty() && !(Running() && Clock::now() >= nextTick_)) return;
++        // A layout error keeps the last session's runs for a build that can read the home.
++        const bool resume = !resumed_.empty() && layoutError_.empty();
++        if (work_.empty() && !resume && !(Running() && Clock::now() >= nextTick_)) return;
          static_cast<void>(il2cpp->with_runtime_v2(il2cpp->user, Work, this));
          std::scoped_lock guard(lock_);
+         status_ = local_;
 @@ -176,7 +200,10 @@ public:
      }
  
@@ -404,14 +426,15 @@ index 7b05a2e..5eb2759 100644
  
  private:
      static Json IntegerSchema(std::int64_t low, std::int64_t high) {
-@@ -196,6 +223,54 @@ private:
+@@ -196,6 +223,64 @@ private:
                               {"interval", NumberSchema(kInterval.low, kInterval.high)},
                               {"confirmWait", NumberSchema(kConfirmWait.low, kConfirmWait.high)}});
      }
 +    static Json ResumeSchema() {
 +        const auto left = ObjectSchema({{"recipe", IntegerSchema(1, kMaximumId)}, {"units", IntegerSchema(1, kMaximumUnits)}});
 +        return ObjectSchema({{"enabled", ToggleSchema()}, {"hatch", ToggleSchema()}, {"cook", ToggleSchema()},
-+                             {"goods", ToggleSchema()}, {"cookLeft", ListSchema(left)}, {"goodsLeft", ListSchema(left)}});
++                             {"goods", ToggleSchema()}, {"cookLeft", ListSchema(left)}, {"goodsLeft", ListSchema(left)},
++                             {"rising", ListSchema(IntegerSchema(1, kMaximumId))}});
 +    }
 +    // Load: turns the saved runs into starts with the targets they had left.
 +    void Restore(const Resume& saved) {
@@ -430,116 +453,153 @@ index 7b05a2e..5eb2759 100644
 +        const auto any = [](const auto& jobs) {
 +            return std::any_of(jobs.begin(), jobs.end(), [](const auto& e) { return e.units > 0; });
 +        };
++        // With nothing left to order, a run that collects still has products to pick up.
 +        if (saved.hatch && !run.eggKinds.empty()) resumed_.push_back({Kind::StartHatch, run, 0, true});
-+        if (saved.cook && any(run.cook)) resumed_.push_back({Kind::StartCook, run, 0, true});
-+        if (saved.goods && (run.goodsMode == 1 || any(run.goods))) resumed_.push_back({Kind::StartGoods, run, 0, true});
++        if (saved.cook && (any(run.cook) || run.cookCollect)) resumed_.push_back({Kind::StartCook, run, 0, true});
++        if (saved.goods && (run.goodsMode == 1 || any(run.goods) || run.goodsCollect))
++            resumed_.push_back({Kind::StartGoods, run, 0, true});
++        if (saved.goods && run.goodsMode == 1) {
++            std::map<int, int> goodsLeft;
++            for (const auto& job : saved.goodsLeft) goodsLeft[job.recipe] = job.units;
++            risingResume_.emplace(std::set<int>(saved.rising.begin(), saved.rising.end()), std::move(goodsLeft));
++        }
 +    }
 +    // What the runs still going when the game closes need; written from Game whenever it changes.
 +    void SaveResume() {
++        if (!resumed_.empty()) return;  // the last session's runs are not picked up yet: keep them
 +        const bool enabled = resumeEnabled_.load();
-+        Resume state{enabled ? 1 : 0, enabled && hatching_, enabled && cooking_, enabled && crafting_, {}, {}};
++        Resume state{enabled ? 1 : 0, enabled && hatching_, enabled && cooking_, enabled && crafting_, {}, {}, {}};
 +        const auto list = [](const std::map<int, int>& left, std::vector<GoodsJob>& out) {
 +            for (const auto& [recipe, units] : left)
 +                if (units > 0 && out.size() < kMaximumEntries)
 +                    out.push_back({recipe, static_cast<int>(std::min<std::int64_t>(units, kMaximumUnits))});
 +        };
 +        if (state.cook) list(local_.cookLeft, state.cookLeft);
-+        if (state.goods && goodsRun_.goodsMode == 0) list(local_.goodsLeft, state.goodsLeft);
++        if (state.goods) list(local_.goodsLeft, state.goodsLeft);
++        if (state.goods && goodsRun_.goodsMode == 1) state.rising.assign(rising_.begin(), rising_.end());
 +        if (state == resumeSaved_) return;
 +        if (resume_.Queue(Json(state))) resumeSaved_ = std::move(state);
 +        else Log("workshop runs could not be queued for saving");
 +    }
 +    // A site this run already worked with is gone only while the home loads again (a new login).
-+    bool WaitForHome(bool seen) {
-+        if (!seen || !resumeEnabled_.load()) return false;
-+        if (!waitingHome_) Note(T("workshop.log.wait_home", "Waiting for the home to load"));
-+        waitingHome_ = true;
++    bool WaitForHome(Home& home) {
++        if (!home.seen || !resumeEnabled_.load()) return false;
++        if (!home.waiting) Note(T("workshop.log.wait_home", "Waiting for the home to load"));
++        home.waiting = true;
 +        return true;
 +    }
      static bool Valid(const Settings& s) {
          const auto id = [](int value) { return value >= 1 && value <= kMaximumId; };
          const auto quality = [](int value) { return value >= 1 && value <= kQualities; };
-@@ -325,7 +400,10 @@ private:
+@@ -325,7 +410,9 @@ private:
          local_.collected += static_cast<std::uint64_t>(collected);
          if (sent > 0) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {std::to_string(sent)}));
          if (collected > 0) Note(F("workshop.log.hatch_collected", "Collected {0} hatches", {std::to_string(collected)}));
 -        if (local_.stakes.empty()) {
 +        if (!local_.stakes.empty()) {
-+            hatchSeen_ = true;
-+            waitingHome_ = false;
-+        } else if (!WaitForHome(hatchSeen_)) {
++            hatchHome_ = {true, false};
++        } else if (!WaitForHome(hatchHome_)) {
              hatching_ = false;
              Note(T("workshop.log.no_stake", "Hatching stopped: no hatch stake in the home"));
          }
-@@ -350,7 +428,7 @@ private:
+@@ -350,7 +437,7 @@ private:
          const auto result = cook_.Tick(r, CookBuildings(r, layout_), orders,
              [&](int building, int recipe) { return cookSites_[recipe].contains(building); }, true, settingsSeen_.cookCollect != 0,
              settingsSeen_.confirmWait);
 -        Account(result, local_.cookLeft, local_.cooked, cooking_, false, local_.pots, settingsSeen_.cookCollect != 0,
-+        Account(result, local_.cookLeft, local_.cooked, cooking_, cookSeen_, false, local_.pots, settingsSeen_.cookCollect != 0,
++        Account(result, local_.cookLeft, local_.cooked, cooking_, cookHome_, false, local_.pots, settingsSeen_.cookCollect != 0,
              [&](int key) { return RecipeName(key); }, kCookMessages);
      }
  
-@@ -383,20 +461,23 @@ private:
+@@ -383,20 +470,22 @@ private:
              [&](int building, int recipe) { return goodsSites_[recipe].contains(building); }, false, settingsSeen_.goodsCollect != 0,
              settingsSeen_.confirmWait);
          // The rising mode keeps running for the next day's goods.
 -        Account(result, local_.goodsLeft, local_.crafted, crafting_, goodsRun_.goodsMode == 1, local_.benches,
-+        Account(result, local_.goodsLeft, local_.crafted, crafting_, goodsSeen_, goodsRun_.goodsMode == 1, local_.benches,
++        Account(result, local_.goodsLeft, local_.crafted, crafting_, goodsHome_, goodsRun_.goodsMode == 1, local_.benches,
              settingsSeen_.goodsCollect != 0, [&](int key) { return GoodName(key); }, kGoodsMessages);
      }
  
      // Applies one order tick to a cooking or goods run and stops it when it is done or stuck (endless: never).
      template<class Name>
 -    void Account(const OrderResult& result, std::map<int, int>& left, std::uint64_t& ordered, bool& running, bool endless,
-+    void Account(const OrderResult& result, std::map<int, int>& left, std::uint64_t& ordered, bool& running, bool& seen, bool endless,
++    void Account(const OrderResult& result, std::map<int, int>& left, std::uint64_t& ordered, bool& running, Home& home, bool endless,
                   const std::vector<Site>& sites, bool collect, Name&& name, const Messages& m) {
          local_.collected += static_cast<std::uint64_t>(std::max(0, result.collected));
          if (result.outcome == Outcome::NoSite) {
-+            if (WaitForHome(seen)) return;
++            if (WaitForHome(home)) return;
              running = false;
              Note(T(m.noSiteKey, m.noSite));
              return;
          }
-+        seen = true;
-+        waitingHome_ = false;
++        home = {true, false};
          if (const int key = result.confirmedKey; key > 0) {
              ordered += static_cast<std::uint64_t>(std::max(0, result.confirmedUnits));
              if (auto it = left.find(key); it != left.end() && (it->second -= result.confirmedUnits) <= 0) left.erase(it);
-@@ -419,7 +500,9 @@ private:
+@@ -419,7 +508,9 @@ private:
              hatchery_.Reset();
              nextTick_ = {};
              hatching_ = true;
 -            Note(T("workshop.log.hatch_start", "Hatching started"));
-+            hatchSeen_ = command.resumed;
++            hatchHome_ = {command.resumed, false};
 +            Note(command.resumed ? T("workshop.log.hatch_resumed", "Hatching picked up from the last session")
 +                                 : T("workshop.log.hatch_start", "Hatching started"));
              break;
          case Kind::StopHatch:
              if (hatching_) Note(T("workshop.log.hatch_stop", "Hatching stopped"));
-@@ -432,7 +515,9 @@ private:
+@@ -432,7 +523,9 @@ private:
              local_.cookLeft.clear();
              for (const auto& job : cookRun_.cook) if (job.units > 0) local_.cookLeft[job.recipe] = job.units;
              cooking_ = true;
 -            Note(T("workshop.log.cook_start", "Cooking started"));
-+            cookSeen_ = command.resumed;
++            cookHome_ = {command.resumed, false};
 +            Note(command.resumed ? T("workshop.log.cook_resumed", "Cooking picked up from the last session")
 +                                 : T("workshop.log.cook_start", "Cooking started"));
              break;
          case Kind::StopCook:
              if (cooking_) Note(T("workshop.log.cook_stop", "Cooking stopped"));
-@@ -447,7 +532,9 @@ private:
+@@ -446,8 +539,16 @@ private:
+             local_.goodsLeft.clear();
              if (goodsRun_.goodsMode == 0)
                  for (const auto& job : goodsRun_.goods) if (job.units > 0) local_.goodsLeft[job.recipe] = job.units;
++            if (command.resumed && risingResume_) {
++                // While today's rising goods are the same, only what was left of them is ordered.
++                rising_ = std::move(risingResume_->first);
++                local_.goodsLeft = std::move(risingResume_->second);
++            }
++            risingResume_.reset();
              crafting_ = true;
 -            Note(goodsRun_.goodsMode == 0 ? T("workshop.log.goods_start", "Goods started: manual targets")
-+            goodsSeen_ = command.resumed;
++            goodsHome_ = {command.resumed, false};
 +            if (command.resumed) Note(T("workshop.log.goods_resumed", "Goods picked up from the last session"));
 +            else Note(goodsRun_.goodsMode == 0 ? T("workshop.log.goods_start", "Goods started: manual targets")
                                            : T("workshop.log.goods_rising", "Goods started: today's rising goods"));
              break;
          case Kind::StopGoods:
-@@ -501,6 +588,7 @@ private:
+@@ -478,6 +579,11 @@ private:
+             const auto now = Clock::now();
+             try {
+                 native::Require(p.layoutError_.empty(), p.layoutError_);
++                if (!p.resumed_.empty()) {
++                    // Ahead of anything the player asked meanwhile, so a start or stop of theirs still wins.
++                    if (p.resumeEnabled_.load()) p.work_.insert(p.work_.begin(), p.resumed_.begin(), p.resumed_.end());
++                    p.resumed_.clear();
++                }
+                 // One by one: a failed refresh must not drop a stop queued behind it.
+                 std::exception_ptr failed;
+                 for (const auto& command : p.work_)
+@@ -490,6 +596,10 @@ private:
+                     if (p.hatching_) p.TickHatch(runtime);
+                     if (p.cooking_) p.TickCook(runtime);
+                     if (p.crafting_) p.TickGoods(runtime);
++                    // Every running task waits for the home: look again in a while, not every interval.
++                    if (p.Running() && (!p.hatching_ || p.hatchHome_.waiting) && (!p.cooking_ || p.cookHome_.waiting) &&
++                        (!p.crafting_ || p.goodsHome_.waiting))
++                        p.nextTick_ = std::max(p.nextTick_, now + 10s);
+                 }
+                 p.local_.error.clear();
+             } catch (const std::exception& error) {
+@@ -501,6 +611,7 @@ private:
              p.local_.hatching = p.hatching_;
              p.local_.cooking = p.cooking_;
              p.local_.crafting = p.crafting_;
@@ -547,7 +607,7 @@ index 7b05a2e..5eb2759 100644
              ++p.local_.version;
              return sdk::Ok();
          } catch (...) {
-@@ -512,7 +600,7 @@ private:
+@@ -512,7 +623,7 @@ private:
      // ------------------------------------------------------------------------------------------
      // Render domain
  
@@ -556,7 +616,7 @@ index 7b05a2e..5eb2759 100644
      void Exchange() {
          std::unique_lock guard(lock_, std::try_to_lock);
          if (!guard) return;
-@@ -815,6 +903,11 @@ private:
+@@ -815,6 +926,12 @@ private:
          }
          if (!layoutError_.empty()) Wrapped(F("workshop.status.error", "Error: {0}", {layoutError_}));
          else if (!shown_.error.empty()) Wrapped(F("workshop.status.error", "Error: {0}", {shown_.error}));
@@ -564,11 +624,12 @@ index 7b05a2e..5eb2759 100644
 +        if (ui_->checkbox(ui_->user, StringView(T("workshop.option.resume", "Continue running tasks after the next login")), &resume)) {
 +            resumeEnabled_.store(resume != 0);
 +            Send(Kind::Options);  // the game side saves the new choice
++            Exchange();
 +        }
          if (!ui_->begin_tab_bar(ui_->user, StringView("workshop-tabs"), 0)) return;
          const auto tab = [&](const std::string& label, auto&& body) {
              if (ui_->begin_tab_item(ui_->user, StringView(label), nullptr, 0, 1)) {
-@@ -834,6 +927,11 @@ private:
+@@ -834,6 +951,12 @@ private:
      const CabbirdCoreServiceV1* core_{};
      const CabbirdUiServiceV1* ui_{};
      ConfigStore config_;
@@ -576,7 +637,8 @@ index 7b05a2e..5eb2759 100644
 +    std::atomic_bool resumeEnabled_{true};  // Render writes, Game reads
 +    Resume resumeSaved_;                    // Game: last state written
 +    std::vector<Command> resumed_;          // Load fills, Game sends once: the last session's runs
-+    bool hatchSeen_{}, cookSeen_{}, goodsSeen_{}, waitingHome_{};
++    std::optional<std::pair<std::set<int>, std::map<int, int>>> risingResume_;  // Load fills, StartGoods takes
++    Home hatchHome_, cookHome_, goodsHome_;
      Layout layout_;  // from the package Profile, immutable after Bind
      std::string layoutError_;
  

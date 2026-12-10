@@ -514,6 +514,22 @@ Snapshot Parse(const std::string& text) {
     return snapshot;
 }
 
+std::vector<CraftingPost> CraftingPosts(const Snapshot& snapshot) {
+    std::vector<CraftingPost> posts;
+    for (const auto& build : snapshot.builds) {
+        const auto* spec = FindSpec(build.buildId);
+        const auto guid = GuidValue(build.guid);
+        if (!spec || guid == 0) continue;
+        for (const auto& slot : spec->slots) {
+            if (!slot.key) break;
+            if (std::string_view(slot.key) != "station") continue;
+            if (const auto* pet = CurrentPetOf(snapshot, build, slot))
+                posts.push_back({pet->guid, pet->name, build.guid, guid, build.name, slot.labor});
+        }
+    }
+    return posts;
+}
+
 void Plan(Snapshot& snapshot, PlanOptions options) {
     snapshot.rows.clear();
     snapshot.withdrawals.clear();

@@ -678,6 +678,17 @@ constexpr bool HasGatherPlacement(int buildId) {
            buildId == 130111 || buildId == 130121 || buildId == 130131;
 }
 
+// A Kibo working at a crafting station, with what a placement request needs to put it back.
+struct CraftingPost {
+    std::string petGuid;
+    std::string petName;
+    std::string buildGuid;
+    unsigned buildGuidValue{};
+    std::string buildName;
+    int labor{};
+};
+std::vector<CraftingPost> CraftingPosts(const Snapshot& snapshot);
+
 Snapshot Parse(const std::string& json);
 void Plan(Snapshot& snapshot, PlanOptions options = {});
 
