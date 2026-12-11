@@ -223,8 +223,11 @@ void UpdateMenuCursor(EmbeddedState& state, bool active) {
     }
     if (active) {
         if (!state.menu_cursor_active) {
-            io.ClearEventsQueue();
-            io.ClearInputMouse();
+            {
+                std::scoped_lock input_lock(state.imgui_input_mutex);
+                io.ClearEventsQueue();
+                io.ClearInputMouse();
+            }
             state.previous_capture = GetCapture();
             state.cursor_clip_saved = GetClipCursor(&state.previous_cursor_clip) != FALSE;
             ReleaseCapture();
@@ -234,9 +237,12 @@ void UpdateMenuCursor(EmbeddedState& state, bool active) {
         return;
     }
     if (!state.menu_cursor_active) return;
-    io.ClearEventsQueue();
-    io.ClearInputKeys();
-    io.ClearInputMouse();
+    {
+        std::scoped_lock input_lock(state.imgui_input_mutex);
+        io.ClearEventsQueue();
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+    }
     if (state.cursor_clip_saved) ClipCursor(&state.previous_cursor_clip);
     if (state.previous_capture != nullptr && IsWindow(state.previous_capture)) {
         SetCapture(state.previous_capture);
@@ -680,14 +686,18 @@ bool ReleaseGraphics(
         ImGui_ImplDX11_Shutdown();
         state.dx11_initialized = false;
     }
-    if (state.win32_initialized) {
-        ImGui_ImplWin32_Shutdown();
-        state.win32_initialized = false;
-    }
-    if (state.imgui_context != nullptr) {
-        CaptureImGuiSettings(state);
-        ImGui::DestroyContext(state.imgui_context);
-        state.imgui_context = nullptr;
+    {
+        // The window thread may still be inside the procedure restored above.
+        std::scoped_lock input_lock(state.imgui_input_mutex);
+        if (state.win32_initialized) {
+            ImGui_ImplWin32_Shutdown();
+            state.win32_initialized = false;
+        }
+        if (state.imgui_context != nullptr) {
+            CaptureImGuiSettings(state);
+            ImGui::DestroyContext(state.imgui_context);
+            state.imgui_context = nullptr;
+        }
     }
     ReleaseD3D11RenderTarget(state);
     state.d3d11_context_protection.reset();
@@ -910,16 +920,19 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
     const auto frame_begin_started = sampled ? std::chrono::steady_clock::now()
                                              : std::chrono::steady_clock::time_point{};
     UpdateMenuCursor(*state, cabbird::HostUiMenusCaptureMouse());
-    if (imgui_frames_skipped) {
-        // Releases were not delivered while hidden.
-        ImGuiIO& io = ImGui::GetIO();
-        io.ClearEventsQueue();
-        io.ClearInputKeys();
-        io.ClearInputMouse();
+    {
+        std::scoped_lock input_lock(state->imgui_input_mutex);
+        if (imgui_frames_skipped) {
+            // Releases were not delivered while hidden.
+            ImGuiIO& io = ImGui::GetIO();
+            io.ClearEventsQueue();
+            io.ClearInputKeys();
+            io.ClearInputMouse();
+        }
+        ImGui_ImplWin32_NewFrame();
+        FeedPolledInput(*state);
+        ImGui::NewFrame();
     }
-    ImGui_ImplWin32_NewFrame();
-    FeedPolledInput(*state);
-    ImGui::NewFrame();
     cabbird::PrepareHostUiFrame();
     if (sampled) {
         state->performance.Record(

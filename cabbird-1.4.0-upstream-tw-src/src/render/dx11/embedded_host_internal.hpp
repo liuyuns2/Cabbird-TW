@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <set>
@@ -278,6 +279,12 @@ struct EmbeddedState {
     std::chrono::steady_clock::time_point last_source_present{};
     cabbird::UiServiceRegistry ui_services;
     EmbeddedInputMailbox input_mailbox;
+    // ImGui's input queue is filled by the window thread and drained by Render. Held for every
+    // access to it, and while the context is destroyed.
+    std::mutex imgui_input_mutex;
+    // Only the window thread uses these two. The first is set while it holds the mutex.
+    bool window_in_imgui{};
+    std::optional<LPARAM> deferred_capture_change;
 };
 
 extern std::atomic<EmbeddedState*> g_state;

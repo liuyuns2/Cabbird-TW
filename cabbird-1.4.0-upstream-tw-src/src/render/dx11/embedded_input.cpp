@@ -14,6 +14,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 
 #if defined(_MSC_VER)
 #pragma comment(lib, "imm32.lib")
@@ -399,83 +400,130 @@ LRESULT ForwardToGameWindowProc(
         : DefWindowProcW(window, message, wparam, lparam);
 }
 
+enum class MessageRoute { Game, DefaultProcedure, Consumed };
+
+// Requires imgui_input_mutex.
+MessageRoute QueueImGuiMessage(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
+    // A locked window remains visible while menus are collapsed, but it
+    // never owns input. The menu gate therefore precedes all ImGui flags.
+    const bool menus_expanded = cabbird::HostUiMenusCaptureMouse();
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool capture_mouse = menus_expanded;
+    const bool capture_keyboard = menus_expanded && io.WantCaptureKeyboard;
+    // WantTextInput is the explicit desktop/mobile text-input signal. On
+    // desktop ImGui versions it is commonly false for InputText, while
+    // WantCaptureKeyboard is true, so accept either signal for text.
+    const bool capture_text = menus_expanded &&
+        (io.WantTextInput || io.WantCaptureKeyboard);
+    const bool mouse_message = IsMouseMessage(message);
+    const auto raw_type = message == WM_INPUT ? RawInputType(lparam) : std::nullopt;
+    const bool raw_mouse = raw_type == RIM_TYPEMOUSE;
+    const bool raw_keyboard = raw_type == RIM_TYPEKEYBOARD;
+    const bool keyboard_message = IsKeyboardMessage(message);
+    const bool text_message = IsTextMessage(message);
+    const bool ime_message = IsImeMessage(message);
+    const bool clipboard_message = IsClipboardMessage(message);
+    const bool focus_message = IsFocusMessage(message);
+
+    if (ShouldForwardCollapsedClientCursorToGame(
+            capture_mouse, message,
+            static_cast<std::uint16_t>(LOWORD(lparam)))) {
+        return MessageRoute::Game;
+    }
+
+    if (capture_mouse && (mouse_message || raw_mouse)) {
+        static_cast<void>(ImGui_ImplWin32_WndProcHandler(
+            window, message, wparam, lparam));
+    }
+    if (capture_mouse && mouse_message) {
+        return MessageRoute::Consumed;
+    }
+    if ((capture_mouse && raw_mouse) || (capture_keyboard && raw_keyboard)) {
+        // DefWindowProc performs the required WM_INPUT cleanup without
+        // letting the game's procedure observe a captured packet.
+        return MessageRoute::DefaultProcedure;
+    }
+
+    // Keep ImGui's key state coherent across a menu transition. Release
+    // messages are forwarded without ever being consumed by the game.
+    const bool forward_keyboard = keyboard_message &&
+        ((menus_expanded && capture_keyboard) || IsKeyboardReleaseMessage(message));
+    const bool forward_text = text_message && capture_text;
+    const bool forward_ime = ime_message && menus_expanded;
+    const bool forward_clipboard = clipboard_message && capture_text;
+    if (forward_keyboard || forward_text || forward_ime || forward_clipboard ||
+        focus_message) {
+        static_cast<void>(ImGui_ImplWin32_WndProcHandler(
+            window, message, wparam, lparam));
+        if (forward_ime && capture_text && IsImeTextMessage(message) &&
+            message == WM_IME_COMPOSITION) {
+            QueueImeResult(window, lparam, ImGui::GetIO());
+        }
+        if (forward_text && message == WM_UNICHAR) {
+            QueueUnicodeCharacter(wparam, ImGui::GetIO());
+        }
+        if (forward_ime && capture_text && message == WM_IME_CHAR) {
+            QueueImeCharacter(wparam, ImGui::GetIO());
+        }
+        if (forward_clipboard && message == WM_PASTE) QueueClipboardText(ImGui::GetIO());
+    }
+
+    if (capture_keyboard && keyboard_message) return MessageRoute::Consumed;
+    if (capture_text && (text_message || clipboard_message ||
+                         (ime_message && IsImeTextMessage(message)))) {
+        return MessageRoute::Consumed;
+    }
+    return MessageRoute::Game;
+}
+
+MessageRoute RouteWindowMessage(
+    EmbeddedState& state, HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
+    try {
+        std::scoped_lock lock(state.imgui_input_mutex);
+        // Render may have torn the context down while this thread waited.
+        if (state.renderer.load() != RendererLifecycle::Ready ||
+            ImGui::GetCurrentContext() == nullptr) {
+            return MessageRoute::Game;
+        }
+        state.window_in_imgui = true;
+        const MessageRoute route = QueueImGuiMessage(window, message, wparam, lparam);
+        state.window_in_imgui = false;
+        return route;
+    } catch (...) {
+        // Losing one message for the overlay is preferable to unwinding into the game.
+        return MessageRoute::Game;
+    }
+}
+
 LRESULT CALLBACK EmbeddedWindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     auto* state = g_state.load(std::memory_order_acquire);
+    if (state != nullptr && state->window_in_imgui) {
+        // ImGui's Win32 backend re-enters this procedure when it releases the mouse capture.
+        // The game gets that message below, once this thread no longer holds the mutex.
+        if (message == WM_CAPTURECHANGED) {
+            state->deferred_capture_change = lparam;
+            return 0;
+        }
+        return ForwardToGameWindowProc(state, window, message, wparam, lparam);
+    }
+    MessageRoute route = MessageRoute::Game;
     if (state != nullptr && state->renderer.load() == RendererLifecycle::Ready) {
         RecordEmbeddedInputMessage(*state, message, wparam, lparam);
+        if (!state->imgui_frames_skipped.load(std::memory_order_acquire)) {
+            route = RouteWindowMessage(*state, window, message, wparam, lparam);
+        }
+        if (const auto capture_change = std::exchange(state->deferred_capture_change, {})) {
+            static_cast<void>(ForwardToGameWindowProc(
+                state, window, WM_CAPTURECHANGED, 0, *capture_change));
+        }
     }
-    if (state != nullptr && state->renderer.load() == RendererLifecycle::Ready &&
-        !state->imgui_frames_skipped.load(std::memory_order_acquire) &&
-        ImGui::GetCurrentContext() != nullptr) {
-        // A locked window remains visible while menus are collapsed, but it
-        // never owns input. The menu gate therefore precedes all ImGui flags.
-        const bool menus_expanded = cabbird::HostUiMenusCaptureMouse();
-        const ImGuiIO& io = ImGui::GetIO();
-        const bool capture_mouse = menus_expanded;
-        const bool capture_keyboard = menus_expanded && io.WantCaptureKeyboard;
-        // WantTextInput is the explicit desktop/mobile text-input signal. On
-        // desktop ImGui versions it is commonly false for InputText, while
-        // WantCaptureKeyboard is true, so accept either signal for text.
-        const bool capture_text = menus_expanded &&
-            (io.WantTextInput || io.WantCaptureKeyboard);
-        const bool mouse_message = IsMouseMessage(message);
-        const auto raw_type = message == WM_INPUT ? RawInputType(lparam) : std::nullopt;
-        const bool raw_mouse = raw_type == RIM_TYPEMOUSE;
-        const bool raw_keyboard = raw_type == RIM_TYPEKEYBOARD;
-        const bool keyboard_message = IsKeyboardMessage(message);
-        const bool text_message = IsTextMessage(message);
-        const bool ime_message = IsImeMessage(message);
-        const bool clipboard_message = IsClipboardMessage(message);
-        const bool focus_message = IsFocusMessage(message);
-
-        if (ShouldForwardCollapsedClientCursorToGame(
-                capture_mouse, message,
-                static_cast<std::uint16_t>(LOWORD(lparam)))) {
-            return ForwardToGameWindowProc(state, window, message, wparam, lparam);
-        }
-
-        if (capture_mouse && (mouse_message || raw_mouse)) {
-            static_cast<void>(ImGui_ImplWin32_WndProcHandler(
-                window, message, wparam, lparam));
-        }
-        if (capture_mouse && mouse_message) {
-            return TRUE;
-        }
-        if ((capture_mouse && raw_mouse) || (capture_keyboard && raw_keyboard)) {
-            // DefWindowProc performs the required WM_INPUT cleanup without
-            // letting the game's procedure observe a captured packet.
-            return DefWindowProcW(window, message, wparam, lparam);
-        }
-
-        // Keep ImGui's key state coherent across a menu transition. Release
-        // messages are forwarded without ever being consumed by the game.
-        const bool forward_keyboard = keyboard_message &&
-            ((menus_expanded && capture_keyboard) || IsKeyboardReleaseMessage(message));
-        const bool forward_text = text_message && capture_text;
-        const bool forward_ime = ime_message && menus_expanded;
-        const bool forward_clipboard = clipboard_message && capture_text;
-        if (forward_keyboard || forward_text || forward_ime || forward_clipboard ||
-            focus_message) {
-            static_cast<void>(ImGui_ImplWin32_WndProcHandler(
-                window, message, wparam, lparam));
-            if (forward_ime && capture_text && IsImeTextMessage(message) &&
-                message == WM_IME_COMPOSITION) {
-                QueueImeResult(window, lparam, ImGui::GetIO());
-            }
-            if (forward_text && message == WM_UNICHAR) {
-                QueueUnicodeCharacter(wparam, ImGui::GetIO());
-            }
-            if (forward_ime && capture_text && message == WM_IME_CHAR) {
-                QueueImeCharacter(wparam, ImGui::GetIO());
-            }
-            if (forward_clipboard && message == WM_PASTE) QueueClipboardText(ImGui::GetIO());
-        }
-
-        if (capture_keyboard && keyboard_message) return TRUE;
-        if (capture_text && (text_message || clipboard_message ||
-                             (ime_message && IsImeTextMessage(message)))) {
-            return TRUE;
-        }
+    switch (route) {
+    case MessageRoute::Consumed:
+        return TRUE;
+    case MessageRoute::DefaultProcedure:
+        return DefWindowProcW(window, message, wparam, lparam);
+    case MessageRoute::Game:
+        break;
     }
     return ForwardToGameWindowProc(state, window, message, wparam, lparam);
 }
