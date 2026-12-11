@@ -364,6 +364,7 @@
     "problem.mine_trip": "游戏不让你传送到要挖矿的地图",
     "problem.settlement": "上一次捕捉还没结算完",
     "problem.card": "没有可以用的星结卡",
+    "problem.card_pictures": "星结卡的图片读取失败，只影响显示；请检查插件的 assets\\cards 文件夹是否有 10 张图",
     "problem.bag": "读不到背包，挖矿日志会缺少获得的东西",
     "problem.files": "插件文件不完整，请重新安装",
     "problem.save": "设置没有保存成功",

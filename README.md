@@ -67,7 +67,7 @@
 
 - **上游已採納的部分**（隨 **#47 / #48 / #49 / #71 / #72 / #91 / #93 / #94 / #103～#107 / #113 合併**進 CabbirdAP 本家）：外掛→插件、`card.1000009` 卡名補成「無瑕的星結卡」、TrialKibo 等殘簡清理、補 `KiboRelease` 的 `zh-TW` locale、option-2 啟動器語言連動（上游版本寫入啟動器旁的 `Cabbird/cabbird.ini`）；台灣用語（重新整理→刷新、臺→台）與 RouteCapture 殘簡（#72）；路線捕捉的無瑕的星結卡卡面（#91）；家園自動化 `assets/names.json` 的 57 處台服名稱（#94，作者採用我們在 #84 整理的對照表）；探索工具的台服相容修正、多關鍵字與撿書修正（#71）；路線捕捉的挖礦修正（#93）；地圖標記的跨圖傳送、單顆寶箱、換圖座標修正（#103）；台灣用語（#104）；奇波放生的「每個物種至少保留一隻」修正（#105）；路線捕捉的雙圖輪替、換圖挖礦、錯誤日誌（#106）；新插件抓工作奇波（#107）；家園奇波排班的中文路徑修正（#113）。
 - **上游已合併、本版直接沿用上游的插件**：家園自動化 1.2.0 工坊（[#84](https://github.com/CabbirdAP/Cabbird/pull/84)、[#94](https://github.com/CabbirdAP/Cabbird/pull/94)）、宿舍外觀外穿 0.1.5（[#89](https://github.com/CabbirdAP/Cabbird/pull/89)）、探索工具（[#71](https://github.com/CabbirdAP/Cabbird/pull/71)）、保留一滴血 1.0.0（[#76](https://github.com/CabbirdAP/Cabbird/pull/76)）、技能無冷卻 1.0.1（[#79](https://github.com/CabbirdAP/Cabbird/pull/79)）。
-- **本倉庫保留的 patch（15 個，依序套在乾淨上游 `main` `e40488d`）**：
+- **本倉庫保留的 patch（16 個，依序套在乾淨上游 `main` `e40488d`）**：
   - `patches/Cabbird-upstream-e40488d-launcher-tw-update.patch`：啟動器改為本倉庫版——自動更新查詢 `liuyuns2/Cabbird-TW`、更新包名 `Cabbird-TW-<版本>-runtime.zip`、執行檔改名 `CabbirdLauncher-TW.exe`、標題列／檔案資訊／「關於」連結標示 TW、不預設上游網盤連結。只屬於本整合版，不送上游。
   - `patches/Cabbird-upstream-e40488d-HomeAutomation-PR115-resume.patch`：家園自動化 1.3.0，重新上線後接著做上次沒做完的石磨與工坊任務。採用上游 [#115](https://github.com/CabbirdAP/Cabbird/pull/115)（作者 Sakuya，待審）。
   - `patches/Cabbird-upstream-e40488d-RarityScan-reset-0400.patch`：稀有度掃描，「今天」從半夜 12 點改成凌晨 4 點（電腦時間）開始算，跟遊戲換日一致。
@@ -83,6 +83,7 @@
   - `patches/Cabbird-upstream-e40488d-HomeKiboPlanner-autoscan.patch`：家園奇波排班等角色進入遊戲世界後才自動掃描，不再一開遊戲就報錯。
   - `patches/Cabbird-upstream-e40488d-HomeAutomation-account.patch`：家園自動化的「重新上線後繼續」只接續同一個帳號的任務，換帳號不會拿新帳號的素材接著做。
   - `patches/Cabbird-upstream-e40488d-BossKibo-range.patch`：首領巡迴的追擊範圍改從首領點算起，不再越追越遠。
+  - `patches/Cabbird-upstream-e40488d-CardPictures-retry.patch`：路線捕捉、抓工作奇波、首領巡迴的星結卡圖片讀取失敗時自動重試，並寫進錯誤日誌。`v1.4.0-upstream-tw.15` 之後加的，尚未收進 release。
 - **打包與台服預設**：`cabbird.ini [Platform] Language=zh-TW`；整合上游的 42 個插件與送審中的「首領巡迴」，共 43 個（上游已封存的 `PlayerCoords`（含 `ARCHIVED.md`）本版不收，上游 43 − 1），全部從源碼建置。家園奇波排班沿用舊版的資料夾名 `plugins/cabbird.home-kibo-planner/`，讓自動更新直接覆蓋舊版。清除執行期暫存與個人設定後出貨。
 
 > 本家線**原則上不加入第三方社群插件**；出貨插件來自上游 `main`。**例外**：已向上游送 PR、源碼公開、待審中的插件可以破例收錄，並從該 PR 的源碼自行建置（目前是「首領巡迴」#120）。上游合併或修改後以上游版本為準。社群插件的源碼貢獻（供上游採納）另放在 `community-plugins/`。
@@ -91,9 +92,9 @@
 
 本倉庫的**正式版（Latest）**即這條 **本家線**：直接以 **CabbirdAP/Cabbird 上游**（本版等同 `main` `e40488d`）為基底的繁體（台服）整合。版號跟著上游，`tw.11` 起為 `1.4.0-upstream-tw.N`，N 接續前面的版本。
 
-- 源碼樹：`cabbird-1.4.0-upstream-tw-src/`（上游 `e40488d` ＋ 上方 15 個 patch）。
+- 源碼樹：`cabbird-1.4.0-upstream-tw-src/`（上游 `e40488d` ＋ 上方 16 個 patch）。
 - 免編譯 prebuilt：`prebuilt-1.4.0-upstream/`（`Cabbird.Core.dll`、`CabbirdLauncher-TW.exe`）。
-- patch：`patches/Cabbird-upstream-e40488d-*.patch`，共 15 個，套用順序見上方〈繁體中文整合做了什麼〉。
+- patch：`patches/Cabbird-upstream-e40488d-*.patch`，共 16 個，套用順序見上方〈繁體中文整合做了什麼〉。
 - 依 **AGPL-3.0-only** 公開完整源碼。
 
 ## 🧩 搭配 Kibo 一起用（雙注入）
@@ -114,7 +115,7 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 **本家線（正式版）**
 
-- 繁中化後的完整源碼在 `cabbird-1.4.0-upstream-tw-src/`（上游 `e40488d` ＋ 本倉庫的 patch），用 CMake preset `windows-vs2026`（VS 2026 BuildTools 內建 CMake）建置、組態 `RelWithDebInfo`，版號帶 `-DCABBIRD_RELEASE_VERSION=1.4.0-upstream-tw.15`（要與 release tag 去掉 `v` 後一致，啟動器才會判斷版本）。相對上游 `e40488d` 的差異只有 11 個 patch（`patches/Cabbird-upstream-e40488d-*.patch`），依〈繁體中文整合做了什麼〉列出的順序以 `git apply --binary -p1` 套到乾淨的 `e40488d`；套完的結果與 `cabbird-1.4.0-upstream-tw-src/` 完全相同。
+- 繁中化後的完整源碼在 `cabbird-1.4.0-upstream-tw-src/`（上游 `e40488d` ＋ 本倉庫的 patch），用 CMake preset `windows-vs2026`（VS 2026 BuildTools 內建 CMake）建置、組態 `RelWithDebInfo`，版號帶 `-DCABBIRD_RELEASE_VERSION=1.4.0-upstream-tw.15`（要與 release tag 去掉 `v` 後一致，啟動器才會判斷版本）。相對上游 `e40488d` 的差異只有 16 個 patch（`patches/Cabbird-upstream-e40488d-*.patch`），依〈繁體中文整合做了什麼〉列出的順序以 `git apply --binary -p1` 套到乾淨的 `e40488d`；套完的結果與 `cabbird-1.4.0-upstream-tw-src/` 完全相同。
 - 免編譯：`prebuilt-1.4.0-upstream/Cabbird.Core.dll`、`prebuilt-1.4.0-upstream/CabbirdLauncher-TW.exe`（**自上述源碼以 `RelWithDebInfo` 重新編譯**，含完整字形 glyph、無內嵌建置路徑；非上游 binary）。`Cabbird.Core.dll` 放進安裝目錄的 `Cabbird/`、`CabbirdLauncher-TW.exe` 放在 `Cabbird/` 的上一層。
 
 **替代／舊線（v1.5.4，CarolBcsi fork）**
@@ -140,6 +141,6 @@ Cabbird 可和 **[Kibo-TW](https://github.com/liuyuns2/Kibo-TW)** 同時掛載�
 
 - **感谢采纳**：上游 `main` 自 `b37d0a9` 起已**原生内建繁体中文**（`Locale::ZhTw`、设定页「繁体中文」、`GetGlyphRangesChineseFull()` 完整字形、host 与各插件 `zh-TW.json`），这正是我们早期贡献的 i18n／字形框架。因此本版**不再需要**旧的 9 文件 i18n patch。
 - **后续繁中 overlay 已并回上游**（随 **#47 / #48 / #49 / #71 / #72 / #91 / #93 / #94 / #103～#107 / #113** 合并）：外掛→插件、`card.1000009`「无瑕的星结卡」（`zh-CN`／`zh-TW`，此卡名各语言原为占位）、`TrialKibo` 等残留简体清理、补 `KiboRelease` 的 `zh-TW`、启动器切语言时连动写入 `cabbird.ini`（option-2）、台湾用语（重新整理→刷新、臺→台）与 RouteCapture 残留简体（#72）、路线捕捉「无瑕的星结卡」卡面（#91）、家园自动化 `assets/names.json` 的 57 处台服名称（#94）、探索工具台服兼容修正（#71）、路线捕捉挖矿修正（#93）、地图标记修正（#103）、台湾用语（#104）、奇波放生修正（#105）、路线捕捉加强（#106）、新插件 WorkKibo（#107）、家园奇波排班中文路径修正（#113）。
-- **本版保留十五个 patch**（依序套用到干净的 `main` `e40488d`，文件名 `patches/Cabbird-upstream-e40488d-*.patch`）：launcher-tw-update（启动器改为本仓库版：自动更新查询 `liuyuns2/Cabbird-TW`、执行档改名 `CabbirdLauncher-TW.exe`；仅属本整合版，不送上游）；HomeAutomation-PR115-resume（采用上游 [#115](https://github.com/CabbirdAP/Cabbird/pull/115)，作者 Sakuya，待审）；RarityScan-reset-0400（稀有度扫描的「今天」从凌晨 4 点算起）；WorkKibo-zh-TW（只改繁中文字）；HomeAutomation-PR115-fixes（#115 审查意见的修正）；ExplorationTools-PR119（采用 [#119](https://github.com/CabbirdAP/Cabbird/pull/119)，待审）；BossKibo-PR120（采用 [#120](https://github.com/CabbirdAP/Cabbird/pull/120)，作者 Sakuya，待审）；HomeKiboPlanner-feeding（饱食度管理，实验功能）；zh-TW-wording（只改繁中文字）；ExplorationTools-PR119-fixes、BossKibo-PR120-fixes（#119、#120 审查发现问题的修正）；OptiScaler-compat（兼容 OptiScaler 的补帧）；HomeKiboPlanner-autoscan（进入游戏世界后才自动扫描）；HomeAutomation-account（续跑只接续同一个账号的任务）；BossKibo-range（首领巡回的追击范围从首领点算起）。本线原则上不收第三方插件，已送上游 PR、源码公开的破例收录。
+- **本版保留十六个 patch**（依序套用到干净的 `main` `e40488d`，文件名 `patches/Cabbird-upstream-e40488d-*.patch`）：launcher-tw-update（启动器改为本仓库版：自动更新查询 `liuyuns2/Cabbird-TW`、执行档改名 `CabbirdLauncher-TW.exe`；仅属本整合版，不送上游）；HomeAutomation-PR115-resume（采用上游 [#115](https://github.com/CabbirdAP/Cabbird/pull/115)，作者 Sakuya，待审）；RarityScan-reset-0400（稀有度扫描的「今天」从凌晨 4 点算起）；WorkKibo-zh-TW（只改繁中文字）；HomeAutomation-PR115-fixes（#115 审查意见的修正）；ExplorationTools-PR119（采用 [#119](https://github.com/CabbirdAP/Cabbird/pull/119)，待审）；BossKibo-PR120（采用 [#120](https://github.com/CabbirdAP/Cabbird/pull/120)，作者 Sakuya，待审）；HomeKiboPlanner-feeding（饱食度管理，实验功能）；zh-TW-wording（只改繁中文字）；ExplorationTools-PR119-fixes、BossKibo-PR120-fixes（#119、#120 审查发现问题的修正）；OptiScaler-compat（兼容 OptiScaler 的补帧）；HomeKiboPlanner-autoscan（进入游戏世界后才自动扫描）；HomeAutomation-account（续跑只接续同一个账号的任务）；BossKibo-range（首领巡回的追击范围从首领点算起）；CardPictures-retry（星结卡图片读取失败时自动重试；tw.15 之后加的，尚未收进 release）。本线原则上不收第三方插件，已送上游 PR、源码公开的破例收录。
 - **打包阶段产物（不在源码树）**：`cabbird.ini [Platform] Language=zh-TW`、整合打包、上游已封存的 `PlayerCoords` 不随包出货。
 - 依 **AGPL-3.0-only** 公开完整源码（本家线 `cabbird-1.4.0-upstream-tw-src/`；替代线 `cabbird-1.5.4-tw-src/`）。社群插件的繁中贡献见 `community-plugins/`（仅文本／源码，不含 binary）。家园奇波排班已由上游合并（PR #92），`test-builds-tw/` 目前不收录插件。

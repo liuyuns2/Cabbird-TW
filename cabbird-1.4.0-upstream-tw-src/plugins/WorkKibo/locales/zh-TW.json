@@ -420,6 +420,7 @@
     "problem.mine_trip": "遊戲不讓你傳送到要挖礦的地圖",
     "problem.settlement": "上一次捕捉還沒結算完",
     "problem.card": "沒有可以用的星結卡",
+    "problem.card_pictures": "星結卡的圖片讀取失敗，只影響顯示；請檢查插件的 assets\\cards 資料夾是否有 10 張圖",
     "problem.bag": "讀不到背包，挖礦日誌會缺少獲得的東西",
     "problem.files": "插件檔案不完整，請重新安裝",
     "problem.save": "設定沒有存成功",

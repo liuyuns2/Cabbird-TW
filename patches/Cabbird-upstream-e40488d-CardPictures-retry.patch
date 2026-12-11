@@ -1,0 +1,202 @@
+diff --git a/plugins/BossKibo/locales/zh-CN.json b/plugins/BossKibo/locales/zh-CN.json
+index 7e2e303..616e23c 100644
+--- a/plugins/BossKibo/locales/zh-CN.json
++++ b/plugins/BossKibo/locales/zh-CN.json
+@@ -362,6 +362,7 @@
+     "problem.mine_trip": "游戏不让你传送到要挖矿的地图",
+     "problem.settlement": "上一次捕捉还没结算完",
+     "problem.card": "没有可以用的星结卡",
++    "problem.card_pictures": "星结卡的图片读取失败，只影响显示；请检查插件的 assets\\cards 文件夹是否有 10 张图",
+     "problem.bag": "读不到背包，挖矿日志会缺少获得的东西",
+     "problem.files": "插件文件不完整，请重新安装",
+     "problem.save": "设置没有保存成功",
+diff --git a/plugins/BossKibo/locales/zh-TW.json b/plugins/BossKibo/locales/zh-TW.json
+index 819fb1c..0b46577 100644
+--- a/plugins/BossKibo/locales/zh-TW.json
++++ b/plugins/BossKibo/locales/zh-TW.json
+@@ -362,6 +362,7 @@
+     "problem.mine_trip": "遊戲不讓你傳送到要挖礦的地圖",
+     "problem.settlement": "上一次捕捉還沒結算完",
+     "problem.card": "沒有可以用的星結卡",
++    "problem.card_pictures": "星結卡的圖片讀取失敗，只影響顯示；請檢查插件的 assets\\cards 資料夾是否有 10 張圖",
+     "problem.bag": "讀不到背包，挖礦日誌會缺少獲得的東西",
+     "problem.files": "插件檔案不完整，請重新安裝",
+     "problem.save": "設定沒有存成功",
+diff --git a/plugins/RouteCapture/capture.cpp b/plugins/RouteCapture/capture.cpp
+index fd421a6..5403dc7 100644
+--- a/plugins/RouteCapture/capture.cpp
++++ b/plugins/RouteCapture/capture.cpp
+@@ -31,6 +31,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <exception>
++#include <filesystem>
+ #include <map>
+ #include <memory>
+ #include <ctime>
+@@ -422,6 +423,8 @@ struct Context {
+     CabbirdGenerationHandleV1 stop_key{};                // only while there is something to stop
+     Clock::time_point next_stop_key{};
+     std::array<CabbirdGenerationHandleV1, kCardIds.size()> cards{};
++    Clock::time_point cards_asked{}, next_cards_check{};  // the card pictures: last asked for, next looked at
++    int card_tries{};
+     CabbirdGenerationHandleV1 window{}, cleanup{}, registry_task{};
+     std::atomic<int> registry_ball{};
+     std::int32_t collision_mask{-1};
+@@ -662,6 +665,8 @@ std::string ProblemText(const Context& c, std::string_view message) {
+         return c.w.Text("problem.mine_trip", "The game did not let you travel to the map to mine");
+     if (has("settlement or refund"))
+         return c.w.Text("problem.settlement", "The last capture is not settled yet");
++    if (has("Card pictures"))
++        return c.w.Text("problem.card_pictures", "Card pictures could not be loaded; only their display is affected. Check that the plugin's assets\\cards folder holds all 10 pictures");
+     if (has("No allowed capture card"))
+         return c.w.Text("problem.card", "No capture card that may be used is left");
+     if (has("Bag before mining") || has("Bag after mining"))
+@@ -2630,7 +2635,83 @@ void EditText(Context& c, const std::string& label, std::string& value, std::siz
+     if (c.ui->input_text(c.ui->user, StringView(label), buffer.data(), maximum + 1, 0)) value = buffer.data();
+ }
+ 
++std::string CardFile(std::size_t i) { return "assets/cards/" + std::to_string(kCardIds[i]) + ".png"; }
++
++void RequestCard(Context& c, std::size_t i) {
++    const auto file = CardFile(i);
++    CabbirdTextureRequestV1 texture{sizeof(texture)};
++    texture.relative_path = StringView(file);
++    texture.format = CABBIRD_TEXTURE_FORMAT_V1_AUTO;
++    if (!Succeeded(c.textures->request(c.textures->user, &texture, &c.cards[i]))) c.cards[i] = {};
++}
++
++// The host does not say why a picture failed; the file tells whether it is there at all.
++std::string CardFault(const Context& c, std::size_t i) {
++    std::size_t size{};
++    if (!c.core || !c.core->plugin_directory || !Succeeded(c.core->plugin_directory(c.core->user, nullptr, &size)))
++        return "not loaded";
++    std::string directory(size, '\0');
++    if (!Succeeded(c.core->plugin_directory(c.core->user, directory.data(), &size))) return "not loaded";
++    directory.resize(std::strlen(directory.c_str()));
++    const auto path = std::filesystem::path(std::u8string(directory.begin(), directory.end())) / CardFile(i);
++    WIN32_FILE_ATTRIBUTE_DATA file{};
++    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file)) {
++        const auto error = GetLastError();
++        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? "file not found"
++                                                                             : "file not accessible, error " + std::to_string(error);
++    }
++    if (file.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return "file is a link";
++    if (!file.nFileSizeHigh && !file.nFileSizeLow) return "file is empty";
++    return "file is there but could not be read as a picture";
++}
++
++// A picture the host could not load is asked for again; one that keeps failing goes to the error log.
++void WatchCards(Context& c) {
++    const auto now = Clock::now();
++    if (!c.textures || now < c.next_cards_check) return;
++    c.next_cards_check = now + 5s;
++    std::vector<std::size_t> failed;
++    bool loading{};
++    for (std::size_t i = 0; i < kCardIds.size(); ++i) {
++        CabbirdTextureStateV1 state{sizeof(state)};
++        if (c.cards[i].id && Succeeded(c.textures->state(c.textures->user, c.cards[i], &state)) &&
++            !(state.flags & CABBIRD_TEXTURE_STATE_V1_FAILED)) {
++            if (state.flags & CABBIRD_TEXTURE_STATE_V1_READY) continue;
++            // Still loading; but not for ever.
++            if (!(state.flags & CABBIRD_TEXTURE_STATE_V1_QUEUED) || now - c.cards_asked < 30s) {
++                loading = true;
++                continue;
++            }
++        }
++        failed.push_back(i);
++    }
++    constexpr int kTries = 3;
++    if (failed.empty()) {
++        if (loading) return;
++        if (c.card_tries > kTries)
++            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": card pictures loaded after trying again");
++        c.card_tries = 0;
++        c.next_cards_check = now + 60s;
++        return;
++    }
++    if (c.card_tries <= kTries && ++c.card_tries > kTries) {
++        std::map<std::string, std::string> faults;
++        for (const auto i : failed) faults[CardFault(c, i)] += " " + std::to_string(kCardIds[i]);
++        std::string message = "Card pictures not loaded";
++        for (const auto& [fault, cards] : faults) message += "; " + fault + ":" + cards;
++        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, message);
++    }
++    for (const auto i : failed) {
++        if (c.cards[i].id) static_cast<void>(c.textures->release(c.textures->user, c.cards[i]));
++        c.cards[i] = {};
++        RequestCard(c, i);
++    }
++    c.cards_asked = now;
++    if (c.card_tries > kTries) c.next_cards_check = now + 60s;
++}
++
+ void DrawCards(Context& c, const Json& snap) {
++    WatchCards(c);
+     auto& s = c.settings;
+     std::unordered_map<std::uint32_t, int> counts;
+     for (const auto& row : Array(snap, "balls"))
+@@ -3284,13 +3365,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
+             }
+         }
+         if (c.textures) {
+-            for (std::size_t i = 0; i < kCardIds.size(); ++i) {
+-                const auto file = "assets/cards/" + std::to_string(kCardIds[i]) + ".png";
+-                CabbirdTextureRequestV1 texture{sizeof(texture)};
+-                texture.relative_path = StringView(file);
+-                texture.format = CABBIRD_TEXTURE_FORMAT_V1_AUTO;
+-                if (!Succeeded(c.textures->request(c.textures->user, &texture, &c.cards[i]))) c.cards[i] = {};
+-            }
++            for (std::size_t i = 0; i < kCardIds.size(); ++i) RequestCard(c, i);
++            c.cards_asked = Clock::now();
+         }
+         return Ok();
+     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+diff --git a/plugins/RouteCapture/locales/zh-CN.json b/plugins/RouteCapture/locales/zh-CN.json
+index a1a1561..232ffdb 100644
+--- a/plugins/RouteCapture/locales/zh-CN.json
++++ b/plugins/RouteCapture/locales/zh-CN.json
+@@ -364,6 +364,7 @@
+     "problem.mine_trip": "游戏不让你传送到要挖矿的地图",
+     "problem.settlement": "上一次捕捉还没结算完",
+     "problem.card": "没有可以用的星结卡",
++    "problem.card_pictures": "星结卡的图片读取失败，只影响显示；请检查插件的 assets\\cards 文件夹是否有 10 张图",
+     "problem.bag": "读不到背包，挖矿日志会缺少获得的东西",
+     "problem.files": "插件文件不完整，请重新安装",
+     "problem.save": "设置没有保存成功",
+diff --git a/plugins/RouteCapture/locales/zh-TW.json b/plugins/RouteCapture/locales/zh-TW.json
+index 7810270..1da29ec 100644
+--- a/plugins/RouteCapture/locales/zh-TW.json
++++ b/plugins/RouteCapture/locales/zh-TW.json
+@@ -364,6 +364,7 @@
+     "problem.mine_trip": "遊戲不讓你傳送到要挖礦的地圖",
+     "problem.settlement": "上一次捕捉還沒結算完",
+     "problem.card": "沒有可以用的星結卡",
++    "problem.card_pictures": "星結卡的圖片讀取失敗，只影響顯示；請檢查插件的 assets\\cards 資料夾是否有 10 張圖",
+     "problem.bag": "讀不到背包，挖礦日誌會缺少獲得的東西",
+     "problem.files": "插件檔案不完整，請重新安裝",
+     "problem.save": "設定沒有存成功",
+diff --git a/plugins/WorkKibo/locales/zh-CN.json b/plugins/WorkKibo/locales/zh-CN.json
+index ff072ff..265031c 100644
+--- a/plugins/WorkKibo/locales/zh-CN.json
++++ b/plugins/WorkKibo/locales/zh-CN.json
+@@ -420,6 +420,7 @@
+     "problem.mine_trip": "游戏不让你传送到要挖矿的地图",
+     "problem.settlement": "上一次捕捉还没结算完",
+     "problem.card": "没有可以用的星结卡",
++    "problem.card_pictures": "星结卡的图片读取失败，只影响显示；请检查插件的 assets\\cards 文件夹是否有 10 张图",
+     "problem.bag": "读不到背包，挖矿日志会缺少获得的东西",
+     "problem.files": "插件文件不完整，请重新安装",
+     "problem.save": "设置没有保存成功",
+diff --git a/plugins/WorkKibo/locales/zh-TW.json b/plugins/WorkKibo/locales/zh-TW.json
+index 5cfea20..77520bd 100644
+--- a/plugins/WorkKibo/locales/zh-TW.json
++++ b/plugins/WorkKibo/locales/zh-TW.json
+@@ -420,6 +420,7 @@
+     "problem.mine_trip": "遊戲不讓你傳送到要挖礦的地圖",
+     "problem.settlement": "上一次捕捉還沒結算完",
+     "problem.card": "沒有可以用的星結卡",
++    "problem.card_pictures": "星結卡的圖片讀取失敗，只影響顯示；請檢查插件的 assets\\cards 資料夾是否有 10 張圖",
+     "problem.bag": "讀不到背包，挖礦日誌會缺少獲得的東西",
+     "problem.files": "插件檔案不完整，請重新安裝",
+     "problem.save": "設定沒有存成功",
