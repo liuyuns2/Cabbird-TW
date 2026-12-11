@@ -2545,7 +2545,7 @@ void DrawRoutePlanner(Context& c) {
                 if (std::find(names.begin(), names.end(), name) != names.end()) continue;
                 bool here = false, elsewhere = false;
                 for (const auto& point : c.catalog.Points()) {
-                    if (point.name_ja != name && point.name_zh != name) continue;
+                    if (point.name_ja != name && point.name_cn != name && point.name_tw != name) continue;
                     if (point.scene == v.world) here = true;
                     else elsewhere = elsewhere || std::any_of(spots.begin(), spots.end(), [&](const Spot& spot) {
                         return spot.scene == point.scene && static_cast<float>(spot.x) == point.position.x &&
@@ -3312,7 +3312,9 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         std::snprintf(c->route_filter.data(), c->route_filter.size(), "%s", c->settings.routeFilter.c_str());
         c->add_kill = c->settings.addToKill != 0;
         c->registry_ball.store(ReadRegistryBall());
-        if (!c->catalog.Load()) Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "sakuya.capture kibo point table is empty");
+        const auto locale = c->text.Locale();
+        const bool traditional = locale.starts_with("zh-TW") || locale.starts_with("zh-HK") || locale.starts_with("zh-Hant");
+        if (!c->catalog.Load(traditional)) Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "sakuya.capture kibo point table is empty");
         c->engine.Catalog(c->catalog);
         for (const auto& p : c->catalog.Points())
             if (!p.name_ja.empty()) c->zh_of_ja.emplace(p.name_ja, p.name_zh);

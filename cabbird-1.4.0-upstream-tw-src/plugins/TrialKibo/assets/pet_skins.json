@@ -3,84 +3,98 @@
     "id": 100001,
     "kiboId": 500024,
     "isNormal": 1,
-    "name": "菜鸡初始装扮"
+    "name": "菜鸡初始装扮",
+    "name_tw": "菜雞初始裝扮"
   },
   {
     "id": 100002,
     "kiboId": 500185,
     "isNormal": 1,
-    "name": "森彩灵蝶初始装扮"
+    "name": "森彩灵蝶初始装扮",
+    "name_tw": "森彩靈蝶初始裝扮"
   },
   {
     "id": 100003,
     "kiboId": 500246,
     "isNormal": 1,
-    "name": "烈焰角牛初始装扮"
+    "name": "烈焰角牛初始装扮",
+    "name_tw": "烈焰角牛初始裝扮"
   },
   {
     "id": 100004,
     "kiboId": 500260,
     "isNormal": 1,
-    "name": "萝冠灵狐初始装扮"
+    "name": "萝冠灵狐初始装扮",
+    "name_tw": "蘿冠靈狐初始裝扮"
   },
   {
     "id": 100005,
     "kiboId": 500263,
     "isNormal": 1,
-    "name": "河狸大师初始装扮"
+    "name": "河狸大师初始装扮",
+    "name_tw": "河狸大師初始裝扮"
   },
   {
     "id": 100006,
     "kiboId": 500070,
     "isNormal": 1,
-    "name": "电锯螳初始装扮"
+    "name": "电锯螳初始装扮",
+    "name_tw": "電鋸螳初始裝扮"
   },
   {
     "id": 100008,
     "kiboId": 500298,
     "isNormal": 1,
-    "name": "菜鸡初始装扮"
+    "name": "菜鸡初始装扮",
+    "name_tw": "菜雞初始裝扮"
   },
   {
     "id": 200001,
     "kiboId": 500024,
     "isNormal": 0,
-    "name": "穹顶翱翔"
+    "name": "穹顶翱翔",
+    "name_tw": "穹頂翱翔"
   },
   {
     "id": 200002,
     "kiboId": 500185,
     "isNormal": 0,
-    "name": "嬉意登场"
+    "name": "嬉意登场",
+    "name_tw": "嬉意登場"
   },
   {
     "id": 200003,
     "kiboId": 500246,
     "isNormal": 0,
-    "name": "热力对抗"
+    "name": "热力对抗",
+    "name_tw": "熱力對抗"
   },
   {
     "id": 200004,
     "kiboId": 500260,
     "isNormal": 0,
-    "name": "幽夜礼仪"
+    "name": "幽夜礼仪",
+    "name_tw": "幽夜禮儀"
   },
   {
     "id": 200005,
     "kiboId": 500263,
     "isNormal": 0,
-    "name": "跃动活力"
+    "name": "跃动活力",
+    "name_tw": "躍動活力"
   },
   {
     "id": 200006,
     "kiboId": 500070,
     "isNormal": 0,
-    "name": "像素狂想"
+    "name": "像素狂想",
+    "name_tw": "像素狂想"
   },
   {
     "id": 200008,
     "kiboId": 500024,
     "isNormal": 0,
-    "name": "椰香海岸"
+    "name": "椰香海岸",
+    "name_tw": "椰香海岸"
   }
 ]

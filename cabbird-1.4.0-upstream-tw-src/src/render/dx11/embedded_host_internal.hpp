@@ -154,6 +154,7 @@ struct EmbeddedInputMailbox {
     float last_published_mouse_y{};
     std::int64_t pending_wheel_delta{};
     bool mouse_position_published{};
+    bool was_foreground{};
     bool reset_pending{};
     cabbird::InputResetReason reset_reason{cabbird::InputResetReason::None};
 };
@@ -267,6 +268,8 @@ struct EmbeddedState {
     // The existing ImGui draw data may be submitted again while the plugin
     // gate is busy, until Render starts preparing another frame or target.
     bool completed_ui_frame{};
+    // No ImGui frame consumes window messages while everything is hidden.
+    std::atomic_bool imgui_frames_skipped{};
     bool lifecycle_invoker_bound{};
     bool plugins_loaded{};
     std::atomic<RendererLifecycle> renderer{RendererLifecycle::Cold};

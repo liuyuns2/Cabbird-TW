@@ -24,7 +24,8 @@ struct KiboPoint {
     std::int32_t family{};      // codex number without suffix
     std::int32_t line{};        // evolution line (codex of its first form); 0 for leader forms
     std::uint32_t elements{};   // bit n = element_type n (0 none, 1 fire ... 9 dark)
-    std::string name_zh, name_ja;
+    std::string name_zh, name_ja;  // name_zh is the Chinese name shown: name_tw or name_cn
+    std::string name_cn, name_tw;
 };
 
 struct KiboFamily {
@@ -37,7 +38,8 @@ struct KiboFamily {
 class KiboCatalog final {
 public:
     // Parses the embedded table; call once from Lifecycle. Returns false when the table is empty.
-    bool Load();
+    // traditional: show the Taiwan names.
+    bool Load(bool traditional = false);
     const std::vector<KiboPoint>& Points() const noexcept { return points_; }
     // Families with at least one point on `scene` of the given kinds, ordered by codex number.
     // by_line groups whole evolution lines instead (family = the line's first codex number, named

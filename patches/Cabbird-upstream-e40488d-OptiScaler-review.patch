@@ -1,0 +1,378 @@
+diff --git a/src/render/dx11/embedded_bridge.cpp b/src/render/dx11/embedded_bridge.cpp
+index 571f0e258d68df5ff92760a1afbe05e6b4e06dd0..c6b33720cb9bd327d54b63f4c6af93df8a5a2f56 100644
+--- a/src/render/dx11/embedded_bridge.cpp
++++ b/src/render/dx11/embedded_bridge.cpp
+@@ -12,6 +12,7 @@
+ #include "cabbird/unity_adapter.hpp"
+ 
+ #include <algorithm>
++#include <array>
+ #include <chrono>
+ #include <cstring>
+ #include <fstream>
+@@ -91,6 +92,8 @@ struct HookOriginals final {
+ HookOriginals g_dxgi;
+ // The game-facing chain OptiScaler supplies during frame generation.
+ HookOriginals g_proxy;
++// The module of that chain's class; only the platform worker touches this.
++HMODULE g_bridge_module{};
+ std::atomic<std::uint64_t> g_proxy_presents{};
+ std::atomic<std::uint64_t> g_game_ticks{};
+ cabbird::ThreadLocalScalar<bool> g_present_active;
+@@ -477,52 +480,84 @@ HRESULT STDMETHODCALLTYPE HookResizeBuffers1(
+     return result;
+ }
+ 
++struct HookRequest final {
++    const char* label;
++    void* target;
++    void* detour;
++    void** original;
++};
++
++enum class HookSetResult { Installed, RolledBack, Stuck };
++
++// Installs all four hooks or none. Both sets belong to one owner, so a hook left
++// behind by one set would be switched on together with the other.
++HookSetResult InstallHookSet(const std::array<HookRequest, 4>& hooks) {
++    std::size_t created{};
++    while (created < hooks.size() && g_hooks->Create(
++            std::string(kRendererHookOwner), kRendererHookGeneration, hooks[created].label,
++            hooks[created].target, hooks[created].detour, hooks[created].original)) ++created;
++    if (created == hooks.size() &&
++        g_hooks->EnableOwner(kRendererHookOwner, kRendererHookGeneration)) {
++        return HookSetResult::Installed;
++    }
++    auto result = HookSetResult::RolledBack;
++    while (created != 0) {
++        const HookRequest& hook = hooks[--created];
++        if (g_hooks->Remove(kRendererHookOwner, kRendererHookGeneration, hook.target)) {
++            *hook.original = nullptr;
++        } else {
++            result = HookSetResult::Stuck;
++        }
++    }
++    return result;
++}
++
+ // The four DXGI targets every Direct3D version shares.
+ bool InstallDxgiHooks() {
+     const HookTargets targets = DiscoverD3D11HookTargets();
+     if (!targets) return false;
+-    return g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "present",
+-            targets.present, reinterpret_cast<void*>(&HookPresent<g_dxgi>),
+-            reinterpret_cast<void**>(&g_dxgi.present)) &&
+-        g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "resize-buffers",
+-            targets.resize_buffers, reinterpret_cast<void*>(&HookResizeBuffers<g_dxgi>),
+-            reinterpret_cast<void**>(&g_dxgi.resize_buffers)) &&
+-        g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "resize-buffers1",
+-            targets.resize_buffers1, reinterpret_cast<void*>(&HookResizeBuffers1<g_dxgi>),
+-            reinterpret_cast<void**>(&g_dxgi.resize_buffers1)) &&
+-        g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "present1",
+-            targets.present1, reinterpret_cast<void*>(&HookPresent1<g_dxgi>),
+-            reinterpret_cast<void**>(&g_dxgi.present1)) &&
+-        g_hooks->EnableOwner(kRendererHookOwner, kRendererHookGeneration);
++    return InstallHookSet({{
++        {"present", targets.present, reinterpret_cast<void*>(&HookPresent<g_dxgi>),
++            reinterpret_cast<void**>(&g_dxgi.present)},
++        {"resize-buffers", targets.resize_buffers,
++            reinterpret_cast<void*>(&HookResizeBuffers<g_dxgi>),
++            reinterpret_cast<void**>(&g_dxgi.resize_buffers)},
++        {"resize-buffers1", targets.resize_buffers1,
++            reinterpret_cast<void*>(&HookResizeBuffers1<g_dxgi>),
++            reinterpret_cast<void**>(&g_dxgi.resize_buffers1)},
++        {"present1", targets.present1, reinterpret_cast<void*>(&HookPresent1<g_dxgi>),
++            reinterpret_cast<void**>(&g_dxgi.present1)},
++    }}) == HookSetResult::Installed;
++}
++
++void ReleaseBridgeModule() noexcept {
++    if (auto* const module = std::exchange(g_bridge_module, nullptr)) FreeLibrary(module);
+ }
+ 
+ // With OptiScaler's frame generation bridge the DXGI targets only present a D3D12 chain,
+ // which the overlay rejects. The chain the game itself presents is still D3D11.
+-bool InstallBridgeHooks(void* const* const bridge) {
+-    g_bridge_vtable.store(bridge, std::memory_order_release);
+-    const bool hooked = g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "proxy-present",
+-            bridge[8], reinterpret_cast<void*>(&HookPresent<g_proxy>),
+-            reinterpret_cast<void**>(&g_proxy.present)) &&
+-        g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "proxy-resize-buffers",
+-            bridge[13], reinterpret_cast<void*>(&HookResizeBuffers<g_proxy>),
+-            reinterpret_cast<void**>(&g_proxy.resize_buffers)) &&
+-        g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "proxy-resize-buffers1",
+-            bridge[39], reinterpret_cast<void*>(&HookResizeBuffers1<g_proxy>),
+-            reinterpret_cast<void**>(&g_proxy.resize_buffers1)) &&
+-        g_hooks->Create(
+-            std::string(kRendererHookOwner), kRendererHookGeneration, "proxy-present1",
+-            bridge[22], reinterpret_cast<void*>(&HookPresent1<g_proxy>),
+-            reinterpret_cast<void**>(&g_proxy.present1)) &&
+-        g_hooks->EnableOwner(kRendererHookOwner, kRendererHookGeneration);
+-    if (!hooked) g_bridge_vtable.store(nullptr, std::memory_order_release);
+-    return hooked;
++bool InstallBridgeHooks(const OptiScalerBridge& bridge) {
++    auto* const table = bridge.vtable;
++    g_bridge_module = bridge.module;
++    g_bridge_vtable.store(table, std::memory_order_release);
++    const auto result = InstallHookSet({{
++        {"proxy-present", table[8], reinterpret_cast<void*>(&HookPresent<g_proxy>),
++            reinterpret_cast<void**>(&g_proxy.present)},
++        {"proxy-resize-buffers", table[13], reinterpret_cast<void*>(&HookResizeBuffers<g_proxy>),
++            reinterpret_cast<void**>(&g_proxy.resize_buffers)},
++        {"proxy-resize-buffers1", table[39],
++            reinterpret_cast<void*>(&HookResizeBuffers1<g_proxy>),
++            reinterpret_cast<void**>(&g_proxy.resize_buffers1)},
++        {"proxy-present1", table[22], reinterpret_cast<void*>(&HookPresent1<g_proxy>),
++            reinterpret_cast<void**>(&g_proxy.present1)},
++    }});
++    // A hook that could not be taken back may still present the chain, which must
++    // then stay known as borrowed.
++    if (result == HookSetResult::RolledBack) {
++        g_bridge_vtable.store(nullptr, std::memory_order_release);
++        ReleaseBridgeModule();
++    }
++    return result == HookSetResult::Installed;
+ }
+ 
+ // Decides when the DXGI probe may run next to OptiScaler.
+@@ -551,7 +586,7 @@ public:
+     }
+ 
+ private:
+-    std::uint64_t presents_{};
++    std::uint64_t presents_{g_proxy_presents.load(std::memory_order_relaxed)};
+     std::uint64_t ticks_{g_game_ticks.load(std::memory_order_relaxed)};
+     std::chrono::steady_clock::time_point no_clock_{std::chrono::steady_clock::now() + kNoClock};
+ };
+@@ -559,8 +594,8 @@ private:
+ bool InstallHooks(bool& proxy_hooked, bool& dxgi_deferred) {
+     if (g_hooks != nullptr) return false;
+     g_hooks = std::make_unique<cabbird::HookManager>(cabbird::CreateMinHookBackend());
+-    void* const* const bridge = FindOptiScalerBridgeVtable();
+-    if (bridge == nullptr) {
++    const OptiScalerBridge bridge = FindOptiScalerBridge();
++    if (bridge.vtable == nullptr) {
+         return InstallDxgiHooks();
+     }
+     proxy_hooked = InstallBridgeHooks(bridge);
+@@ -599,6 +634,8 @@ bool InstallHooks(bool& proxy_hooked, bool& dxgi_deferred) {
+     g_dxgi = {};
+     g_proxy = {};
+     g_bridge_vtable.store(nullptr, std::memory_order_release);
++    g_proxy_presents.store(0, std::memory_order_relaxed);
++    g_game_ticks.store(0, std::memory_order_relaxed);
+     return true;
+ }
+ 
+@@ -806,6 +843,8 @@ void RunEmbeddedPlatform(
+                     return;
+                 }
+             }
++            // Only now: the graphics objects released above can be OptiScaler's own.
++            ReleaseBridgeModule();
+             {
+                 std::scoped_lock plugin_lock(*state.plugin_mutex);
+                 if (state.plugins_loaded && state.plugins != nullptr) {
+diff --git a/src/render/dx11/embedded_proxy_swap_chain.cpp b/src/render/dx11/embedded_proxy_swap_chain.cpp
+index c755d7e2405eb64dcdea26e75afb174c3c682cfe..63f2a988cb34cce943441fa9fcf28b34f94b2047 100644
+--- a/src/render/dx11/embedded_proxy_swap_chain.cpp
++++ b/src/render/dx11/embedded_proxy_swap_chain.cpp
+@@ -6,7 +6,6 @@
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
+-#include <cstring>
+ #include <cwchar>
+ #include <string_view>
+ 
+@@ -20,6 +19,8 @@ constexpr std::string_view kBridgeTypeName = ".?AVDx11wDx12SC@@";
+ constexpr std::size_t kTypeNameOffset = 16;
+ // IDXGISwapChain3::ResizeBuffers1, the highest slot the renderer hooks.
+ constexpr std::size_t kLastSlot = 39;
++// The NT headers must lie in the first page, the only part of an image sure to be mapped.
++constexpr std::size_t kHeaderPage = 4096;
+ // OptiScaler is about 26 MB; anything far larger cannot be it.
+ constexpr std::size_t kMaximumImageSize = 128U * 1024U * 1024U;
+ 
+@@ -43,7 +44,8 @@ struct Image final {
+ bool ReadImage(const HMODULE module, Image& image) noexcept {
+     const auto* const base = reinterpret_cast<const std::byte*>(module);
+     const auto* const dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0) return false;
++    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 ||
++        static_cast<std::size_t>(dos->e_lfanew) > kHeaderPage - sizeof(IMAGE_NT_HEADERS64)) return false;
+     const auto* const nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+     if (nt->Signature != IMAGE_NT_SIGNATURE ||
+         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return false;
+@@ -51,15 +53,10 @@ bool ReadImage(const HMODULE module, Image& image) noexcept {
+     image.size = nt->OptionalHeader.SizeOfImage;
+     image.sections = IMAGE_FIRST_SECTION(nt);
+     image.section_count = nt->FileHeader.NumberOfSections;
+-    return image.size <= kMaximumImageSize;
+-}
+-
+-bool Readable(const void* const address, const std::size_t size) noexcept {
+-    MEMORY_BASIC_INFORMATION region{};
+-    if (VirtualQuery(address, &region, sizeof(region)) == 0 || region.State != MEM_COMMIT ||
+-        (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) return false;
+-    const auto end = reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize;
+-    return end - reinterpret_cast<std::uintptr_t>(address) >= size;
++    const std::size_t headers = nt->OptionalHeader.SizeOfHeaders;
++    const auto section_end = static_cast<std::size_t>(
++        reinterpret_cast<const std::byte*>(image.sections + image.section_count) - base);
++    return image.size <= kMaximumImageSize && headers <= image.size && section_end <= headers;
+ }
+ 
+ // Visits the committed parts of every data section.
+@@ -79,7 +76,9 @@ bool VisitData(const Image& image, const Visit& visit) noexcept {
+             const auto available = static_cast<std::size_t>(
+                 static_cast<const std::byte*>(region.BaseAddress) + region.RegionSize - cursor);
+             const std::size_t size = available < left ? available : left;
+-            if (Readable(cursor, size) && visit(cursor, size)) return true;
++            if (region.State == MEM_COMMIT &&
++                (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0 &&
++                visit(cursor, size)) return true;
+             cursor += size;
+             left -= size;
+         }
+@@ -137,9 +136,11 @@ void* const* FindVtable(const Image& image) noexcept {
+         for (std::size_t at = 0; at + kNeeded <= size; at += sizeof(void*)) {
+             auto* const slots = reinterpret_cast<void* const*>(data + at);
+             if (slots[0] != locator) continue;
+-            for (std::size_t slot = 1; slot <= kLastSlot + 1; ++slot) {
+-                if (!Executable(image, slots[slot])) return false;
++            bool functions = true;
++            for (std::size_t slot = 1; functions && slot <= kLastSlot + 1; ++slot) {
++                functions = Executable(image, slots[slot]);
+             }
++            if (!functions) continue;
+             table = slots + 1;
+             return true;
+         }
+@@ -161,22 +162,22 @@ void* const* FindVtableGuarded(const HMODULE module) noexcept {
+ 
+ }  // namespace
+ 
+-void* const* FindOptiScalerBridgeVtable() noexcept {
++OptiScalerBridge FindOptiScalerBridge() noexcept {
+     // OptiScaler is loaded from the game folder under whichever system DLL
+     // name the user picked, so the folder identifies it and the name does not.
+     // Subfolders hold the anti-cheat and the game's plugins, never OptiScaler.
+     std::array<wchar_t, 1024> folder{};
+     const DWORD length = GetModuleFileNameW(
+         nullptr, folder.data(), static_cast<DWORD>(folder.size()));
+-    if (length == 0 || length >= folder.size()) return nullptr;
++    if (length == 0 || length >= folder.size()) return {};
+     wchar_t* const separator = std::wcsrchr(folder.data(), L'\\');
+-    if (separator == nullptr) return nullptr;
++    if (separator == nullptr) return {};
+     const auto folder_length = static_cast<std::size_t>(separator - folder.data()) + 1;
+ 
+     std::array<HMODULE, 1024> modules{};
+     DWORD needed{};
+     if (!K32EnumProcessModules(GetCurrentProcess(), modules.data(),
+-            static_cast<DWORD>(sizeof(modules)), &needed)) return nullptr;
++            static_cast<DWORD>(sizeof(modules)), &needed)) return {};
+     std::size_t count = needed / sizeof(HMODULE);
+     if (count > modules.size()) count = modules.size();
+     // The first module is the game's executable.
+@@ -193,10 +194,10 @@ void* const* FindOptiScalerBridgeVtable() noexcept {
+                 reinterpret_cast<LPCWSTR>(modules[index]), &held)) continue;
+         void* const* const table = FindVtableGuarded(held);
+         // A matching module stays held: its functions are about to be hooked.
+-        if (table != nullptr) return table;
++        if (table != nullptr) return {table, held};
+         FreeLibrary(held);
+     }
+-    return nullptr;
++    return {};
+ }
+ 
+ }  // namespace cabbird::embedded
+diff --git a/src/render/dx11/embedded_proxy_swap_chain.hpp b/src/render/dx11/embedded_proxy_swap_chain.hpp
+index bbcbd06213815e39a34299ff55a48d4617517df9..657b3d50ba508760161c48a0e9bb2e782505ed37 100644
+--- a/src/render/dx11/embedded_proxy_swap_chain.hpp
++++ b/src/render/dx11/embedded_proxy_swap_chain.hpp
+@@ -1,9 +1,17 @@
+ #pragma once
+ 
++#include <Windows.h>
++
+ namespace cabbird::embedded {
+ 
++struct OptiScalerBridge final {
++    void* const* vtable{};
++    // Holds one reference, which the caller frees after it stops using the table.
++    HMODULE module{};
++};
++
+ // The vtable of the swap chain OptiScaler hands a D3D11 game while its
+-// DX11-to-DX12 frame generation bridge is active, or null when OptiScaler is
++// DX11-to-DX12 frame generation bridge is active, or nothing when OptiScaler is
+ // not loaded.
+ //
+ // In that mode the native DXGI Present only ever sees a D3D12 chain and a
+@@ -11,6 +19,6 @@ namespace cabbird::embedded {
+ // overlay can still draw. The table is looked up, never created: building a
+ // second chain through OptiScaler replaces the game's own frame generation
+ // chain.
+-[[nodiscard]] void* const* FindOptiScalerBridgeVtable() noexcept;
++[[nodiscard]] OptiScalerBridge FindOptiScalerBridge() noexcept;
+ 
+ }  // namespace cabbird::embedded
+diff --git a/src/render/dx11/embedded_renderer.cpp b/src/render/dx11/embedded_renderer.cpp
+index 6c9d95b66f9071ea51da7ebc0f67d9992939c2a1..69e4792136f41e4c8c4b38748d1247e106a771a0 100644
+--- a/src/render/dx11/embedded_renderer.cpp
++++ b/src/render/dx11/embedded_renderer.cpp
+@@ -467,15 +467,17 @@ Microsoft::WRL::ComPtr<IDXGISwapChain> RetireSwapChain(EmbeddedState& state) noe
+ }
+ 
+ // A chain that replaced a borrowed one can be allocated at the same address.
+-bool BorrowedSourceChanged(const EmbeddedState& state) {
++// `device` is the one the chain belongs to now.
++bool BorrowedSourceChanged(const EmbeddedState& state, ID3D11Device* const device) {
+     if (state.source_swap_chain_owned || state.source_swap_chain == nullptr) return false;
+     DXGI_SWAP_CHAIN_DESC description{};
+     if (FAILED(state.source_swap_chain->GetDesc(&description)) ||
+         description.OutputWindow != state.window) return true;
++    if (device == nullptr || state.d3d11_device == nullptr) return true;
++    if (device == state.d3d11_device) return false;
+     Microsoft::WRL::ComPtr<IUnknown> current;
+     Microsoft::WRL::ComPtr<IUnknown> selected;
+-    return state.d3d11_device == nullptr ||
+-        FAILED(state.source_swap_chain->GetDevice(IID_PPV_ARGS(&current))) ||
++    return FAILED(device->QueryInterface(IID_PPV_ARGS(&current))) ||
+         FAILED(state.d3d11_device->QueryInterface(IID_PPV_ARGS(&selected))) ||
+         current != selected;
+ }
+@@ -702,11 +704,12 @@ bool ReleaseGraphics(
+ 
+ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
+     auto* state = g_state.load(std::memory_order_acquire);
+-    if (state == nullptr || (flags & DXGI_PRESENT_TEST) != 0) return;
++    if (state == nullptr || swap_chain == nullptr || (flags & DXGI_PRESENT_TEST) != 0) return;
++    // Like retired_source below, released after every lock.
++    Microsoft::WRL::ComPtr<ID3D11Device> device;
+     if (g_bridge_vtable.load(std::memory_order_acquire) != nullptr) {
+         // OptiScaler presents its D3D12 output too, possibly from its own thread.
+         // It can never be drawn on, so it must not compete for the render lock.
+-        Microsoft::WRL::ComPtr<ID3D11Device> device;
+         if (FAILED(swap_chain->GetDevice(IID_PPV_ARGS(&device)))) return;
+     }
+     const bool sampled = state->performance.SampleRender();
+@@ -757,7 +760,7 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
+             if (!ReleaseGraphics(*state, RendererLifecycle::Cold)) return;
+             prepared_target = &target;
+         }
+-    } else if (lifecycle == RendererLifecycle::Ready && BorrowedSourceChanged(*state)) {
++    } else if (lifecycle == RendererLifecycle::Ready && BorrowedSourceChanged(*state, device.Get())) {
+         if (!ReleaseGraphics(*state, RendererLifecycle::Cold)) return;
+     }
+     if (state->renderer.load() != RendererLifecycle::Ready) {

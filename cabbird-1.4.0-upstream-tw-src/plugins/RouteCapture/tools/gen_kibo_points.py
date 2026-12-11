@@ -3,7 +3,7 @@
 Usage: python -I tools/gen_kibo_points.py <AzurPromiliaData/apc> <output.tsv>
 
 One line per spawn point, tab separated:
-    scene  kind  x  y  z  species  family  elements  name_zh  name_ja  line
+    scene  kind  x  y  z  species  family  elements  name_zh  name_ja  line  name_tw
 kind: w = wild roaming, f = enemy (fixed), r = enemy (random), b = boss.
 Source positions are [x, z, y] (the third value is the height); the output is x, y, z with y up.
 family is the codex number without its suffix (regional variants share a family).
@@ -48,6 +48,9 @@ def main():
     apc, output = Path(sys.argv[1]), Path(sys.argv[2])
     sources = json.loads((apc / "kibo_sources.json").read_text(encoding="utf-8"))
     species = {s["id"]: s for s in json.loads((apc / "kibo_species.json").read_text(encoding="utf-8"))}
+    # The data has no Taiwan names; kibo_names_tw.tsv lists them by species id.
+    taiwan = dict(row.split("\t") for row in
+                  (Path(__file__).parent / "kibo_names_tw.tsv").read_text(encoding="utf-8").splitlines() if row)
     lines_of = evolution_lines(species)
     lines, seen = [], set()
     for source in sources:
@@ -74,7 +77,7 @@ def main():
             lines.append("\t".join([
                 str(scene), code, f"{x:.3f}", f"{y:.3f}", f"{z:.3f}", source["id"], str(codex),
                 ",".join(str(e) for e in elements), clean(names.get("zh-CN")), clean(names.get("ja-JP")),
-                str(lines_of.get(codex, 0)),
+                str(lines_of.get(codex, 0)), taiwan.get(str(source["id"]), ""),
             ]))
     lines.sort()
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,779 @@
+diff --git a/include/cabbird/input_service.hpp b/include/cabbird/input_service.hpp
+index 5b97825182499ffc7decf281c46050bf0a28b2ce..b8c8547e2629ff13bb2c81350b45b322cb942150 100644
+--- a/include/cabbird/input_service.hpp
++++ b/include/cabbird/input_service.hpp
+@@ -200,6 +200,14 @@ struct InputFrameResult final {
+     InputResetReason reset_reason{InputResetReason::None};
+ };
+ 
++// Describes which asynchronous controls active InputService consumers actually
++// inspect, allowing platform adapters to skip polling unused virtual keys.
++struct InputPollingInterest final {
++    bool full_key_snapshot{};
++    std::array<bool, kInputKeyCount> watched_keys{};
++    std::array<bool, kInputMouseButtonCount> watched_mouse_buttons{};
++};
++
+ struct HotkeyHandle final {
+     std::uint64_t value{};
+ 
+@@ -314,6 +322,7 @@ public:
+     [[nodiscard]] bool ReleaseHotkey(
+         const std::shared_ptr<PluginScope>& scope, HotkeyHandle handle);
+     [[nodiscard]] std::size_t HotkeyCount() const;
++    [[nodiscard]] InputPollingInterest PollingInterest() const;
+ 
+ private:
+     class Impl;
+diff --git a/include/cabbird/plugin_manager.hpp b/include/cabbird/plugin_manager.hpp
+index 52f1c31a96c8d867b39cf8e2b493232eaf93b5ac..17a829ccd53f341ef228704dce0a81e15c24f392 100644
+--- a/include/cabbird/plugin_manager.hpp
++++ b/include/cabbird/plugin_manager.hpp
+@@ -222,6 +222,7 @@ public:
+     // Must be called only from the validated game-thread anchor.
+     void GameUpdate(double delta_seconds);
+     void Draw(void* imgui_context, bool persistent_overlays_only = false);
++    [[nodiscard]] bool HasHiddenRenderWork() const noexcept;
+     void SetImGuiContext(void* imgui_context) noexcept;
+     void SetUiService(const CabbirdUiServiceV1* service);
+     // Must be set before LoadAll; locale and plugin catalogs are frozen per generation.
+@@ -231,6 +232,7 @@ public:
+     // deliberately independent from the frame-local UI capture arbitration.
+     void PublishInputFrame(
+         const cabbird::InputFrameState& frame, cabbird::InputUiCaptureState capture = {});
++    [[nodiscard]] cabbird::InputPollingInterest InputPollingInterest() const noexcept;
+     void PublishUiCapture(cabbird::InputUiCaptureState capture);
+     void ResetInput(cabbird::InputResetReason reason) noexcept;
+     void OnUiDeviceLost() noexcept;
+diff --git a/include/cabbird/plugin_support/feature_hotkeys.hpp b/include/cabbird/plugin_support/feature_hotkeys.hpp
+index 6ad176fecd1d9a8aadae464910f845f27147dd14..64defad54905787620921705a725b48e1a139821 100644
+--- a/include/cabbird/plugin_support/feature_hotkeys.hpp
++++ b/include/cabbird/plugin_support/feature_hotkeys.hpp
+@@ -116,20 +116,33 @@ public:
+               for (const auto& row : rows_) handles.push_back(row.registered && !row.registration_failed && row.registered_binding == row.binding
+                   ? row.hotkey : CabbirdGenerationHandleV1{});
+               pending = std::exchange(pending_, {}); recording = recording_ != kNone; suppressed = suppress_sequence_; }
++            bool need_snapshot = recording || suppressed.has_value();
++            for (std::size_t i{}; !need_snapshot && i < rows_.size(); ++i) {
++                const auto& binding = bindings[i];
++                if (rows_[i].held || (binding.virtual_key != 0 &&
++                                      (binding.mode == Mode::Hold || binding.modifiers != 0))) {
++                    need_snapshot = true;
++                }
++            }
++
+             CabbirdInputSnapshotV1 sample{sizeof(sample)};
+-            if (!Succeeded(input_->snapshot(input_->user, &sample))) { sampled_ = false; CancelCapture(); return ReleaseHolds(); }
+-            bool fresh = sampled_ && sample.sequence != last_sequence_;
+-            std::array<bool, 256> pressed{}, needed{};
+-            if (fresh && !recording) {
+-                for (std::size_t i{}; i < bindings.size(); ++i) if (handles[i].id && bindings[i].virtual_key) {
+-                    needed[bindings[i].virtual_key] = true;
+-                    for (const auto key : {0x10u, 0x11u, 0x12u, 0x5bu, 0x5cu}) needed[key] = true;
++            bool fresh{};
++            std::array<bool, 256> pressed{};
++            if (need_snapshot) {
++                if (!Succeeded(input_->snapshot(input_->user, &sample))) { sampled_ = false; CancelCapture(); return ReleaseHolds(); }
++                fresh = sampled_ && sample.sequence != last_sequence_;
++                std::array<bool, 256> needed{};
++                if (fresh && !recording) {
++                    for (std::size_t i{}; i < bindings.size(); ++i) if (handles[i].id && bindings[i].virtual_key) {
++                        needed[bindings[i].virtual_key] = true;
++                        for (const auto key : {0x10u, 0x11u, 0x12u, 0x5bu, 0x5cu}) needed[key] = true;
++                    }
++                    for (std::uint32_t key = 1; key <= 254; ++key) if (needed[key]) pressed[key] = Pressed(key);
++                    CabbirdInputSnapshotV1 confirmed{sizeof(confirmed)};
++                    if (!Succeeded(input_->snapshot(input_->user, &confirmed))) { sampled_ = false; CancelCapture(); return ReleaseHolds(); }
++                    if (confirmed.sequence != sample.sequence) { fresh = false; pressed.fill(false); }
++                    sample = confirmed;
+                 }
+-                for (std::uint32_t key = 1; key <= 254; ++key) if (needed[key]) pressed[key] = Pressed(key);
+-                CabbirdInputSnapshotV1 confirmed{sizeof(confirmed)};
+-                if (!Succeeded(input_->snapshot(input_->user, &confirmed))) { sampled_ = false; CancelCapture(); return ReleaseHolds(); }
+-                if (confirmed.sequence != sample.sequence) { fresh = false; pressed.fill(false); }
+-                sample = confirmed;
+             }
+             // V1 has no OS-focus or hidden flag. A recording whose observed
+             // modal keyboard capture disappeared is cancelled; callers also
+@@ -139,20 +152,21 @@ public:
+                 if (sample.capture_flags & (CABBIRD_INPUT_CAPTURE_V1_KEYBOARD | CABBIRD_INPUT_CAPTURE_V1_TEXT)) recording_capture_seen_ = true;
+                 else if (recording_capture_seen_) CancelCaptureLocked();
+             }
+-            const bool blocked = recording || (suppressed && *suppressed == sample.sequence);
++            const bool blocked = recording || (suppressed && need_snapshot && *suppressed == sample.sequence);
+             bool success = true;
+             for (std::size_t i{}; i < rows_.size(); ++i) {
+                 auto& row = rows_[i];
+                 const auto binding = bindings[i];
+                 const auto capture_mask = binding.virtual_key >= 4 && binding.virtual_key <= 6
+                     ? CABBIRD_INPUT_CAPTURE_V1_MOUSE : (CABBIRD_INPUT_CAPTURE_V1_KEYBOARD | CABBIRD_INPUT_CAPTURE_V1_TEXT);
+-                const bool captured = blocked || (sample.capture_flags & capture_mask);
++                const bool captured = blocked || (need_snapshot && (sample.capture_flags & capture_mask));
+                 const bool rebound = !row.initialized || row.applied_binding != binding;
+-                const bool down = binding.virtual_key && Down(sample, binding.virtual_key) && sample.modifiers == binding.modifiers;
++                const bool down = need_snapshot && binding.virtual_key &&
++                    Down(sample, binding.virtual_key) && sample.modifiers == binding.modifiers;
+                 // Ordinary presses have exactly one source: the registered
+                 // callback. Poll only a modifier pressed after the main key;
+                 // that chord transition has no registered main-key callback.
+-                const bool edge = fresh && !rebound && !captured && handles[i].id && !row.down && down &&
++                const bool edge = need_snapshot && fresh && !rebound && !captured && handles[i].id && !row.down && down &&
+                     !pressed[binding.virtual_key] && ModifierPressed(pressed, binding.modifiers);
+                 row.applied_binding = binding; row.initialized = true; row.down = down;
+                 try {
+@@ -176,7 +190,11 @@ public:
+                     if (row.held) row.entry.set(true, true);
+                 } catch (...) { success = false; Log("Feature hotkey callback failed"); }
+             }
+-            sampled_ = true; last_sequence_ = sample.sequence;
++            if (need_snapshot) {
++                sampled_ = true; last_sequence_ = sample.sequence;
++            } else {
++                sampled_ = false;
++            }
+             return success;
+         } catch (...) { Log("Feature hotkey update failed"); return false; }
+     }
+diff --git a/plugins/AutoPuzzle/plugin.cpp b/plugins/AutoPuzzle/plugin.cpp
+index 6d14eae4950b3e469e8dda84e656344f01b60fbf..fa02dc904c414128eb22dc2b78736a16b434c2a7 100644
+--- a/plugins/AutoPuzzle/plugin.cpp
++++ b/plugins/AutoPuzzle/plugin.cpp
+@@ -7,6 +7,7 @@
+ #include "cabbird/sdk/services/unity_method_hook.h"
+ #include "puzzle_range.hpp"
+ 
++#include <unordered_map>
+ #include <unordered_set>
+ 
+ namespace {
+@@ -93,6 +94,8 @@ struct Context {
+     std::atomic<std::shared_ptr<const UnitModel>> unitModel;
+     std::array<Class*, 4> nodeClasses{};
+     Class* graphAssignable{};
++    std::unordered_map<Class*, bool> graphAssignableCache;
++    std::atomic<ULONGLONG> unitUiVisibleUntil{};
+     GraphInventory inventory;
+     bool inventoryReported{};
+     std::uint32_t diagnosticTicks{};
+@@ -154,8 +157,10 @@ void UnitsTick(Context& c, cabbird::plugins::native::Runtime& runtime, const Set
+         if (action && !c.units.Action(runtime, options, position, action->action, action->id, GetTickCount64()))
+             Log(c, "No eligible playable accepted the requested action");
+         c.units.Tick(runtime, options, position, GetTickCount64());
+-        if (action || refresh || GetTickCount64() >= c.nextUnitSnapshot) {
+-            c.nextUnitSnapshot = GetTickCount64() + 1000;
++        const auto now = GetTickCount64();
++        const bool ui_visible = now <= c.unitUiVisibleUntil.load(std::memory_order_relaxed);
++        if (action || refresh || (ui_visible && now >= c.nextUnitSnapshot)) {
++            c.nextUnitSnapshot = now + 1000;
+             auto model = std::make_shared<UnitModel>();
+             model->state = c.units.Snapshot(runtime, options, position);
+             c.unitModel.store(std::move(model));
+@@ -334,6 +339,15 @@ bool Graphs(Context& c, const Runtime& r, const Settings& s) {
+     auto graphs = m.Enumerate(r, m.Invoke(r, running), kGraph);
+     if (!c.graphAssignable)
+         c.graphAssignable = m.Find(r, "Lens.Gameplay.Modules.BigWorld.NodeCanvas.Framework.IGraphAssignable");
++    const auto is_graph_assignable = [&](Class* cls) {
++        if (!cls || !c.graphAssignable) return false;
++        if (const auto it = c.graphAssignableCache.find(cls); it != c.graphAssignableCache.end()) {
++            return it->second;
++        }
++        const bool matched = r.Functions().il2cpp_class_is_assignable_from(c.graphAssignable, cls);
++        c.graphAssignableCache.emplace(cls, matched);
++        return matched;
++    };
+     bool available = true;
+     GraphInventory inventory;
+     std::unordered_set<Object*> visited;
+@@ -358,14 +372,14 @@ bool Graphs(Context& c, const Runtime& r, const Settings& s) {
+                     return true;
+                 }
+             }
+-            return r.Functions().il2cpp_class_is_assignable_from(c.graphAssignable, cls);
++            return is_graph_assignable(cls);
+         });
+         for (const auto& held : snapshot) {
+             // A preceding output may synchronously stop/pause the whole graph.
+             if (!m.Value<bool>(r, graph, "get_isRunning", "System.Boolean") ||
+                 m.Value<bool>(r, graph, "get_isPaused", "System.Boolean")) break;
+             auto* cls = r.Functions().il2cpp_object_get_class(held.get());
+-            if (r.Functions().il2cpp_class_is_assignable_from(c.graphAssignable, cls)) {
++            if (is_graph_assignable(cls)) {
+                 // Inspect only existing instances. get_subGraph/CheckInstance can
+                 // instantiate a dormant asset and must not be used for discovery.
+                 const char* getter = "Lens.Gameplay.Modules.BigWorld.NodeCanvas.Framework.IGraphAssignable.get_currentInstance";
+@@ -404,12 +418,12 @@ bool Graphs(Context& c, const Runtime& r, const Settings& s) {
+         r.Functions().il2cpp_gchandle_free(entry.graph);
+         return true;
+     });
+-    if (!c.inventoryReported || inventory != c.inventory) {
++    if (!c.inventoryReported || inventory.matches != c.inventory.matches) {
+         Log(c, "graph inventory graphs=" + std::to_string(inventory.graphs) +
+             " nodes=" + std::to_string(inventory.nodes) + " matches=" + Json(inventory.matches).dump());
+-        c.inventory = inventory;
+         c.inventoryReported = true;
+     }
++    c.inventory = inventory;
+     return available;
+ }
+ void ClearJigsaw(Context& c, const Runtime& r) {
+@@ -635,13 +649,14 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
+         if (!c.hotkeys.Update()) Failure(c, 7, "Puzzle feature hotkeys could not be applied");
+         c.gameThread.store(GetCurrentThreadId(), std::memory_order_release);
+         if (GetTickCount64() < c.next) return;
+-        c.next = GetTickCount64() + 250;
++        c.next = GetTickCount64() + 350;
+         const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, TickV2, &c);
+         if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_UNAVAILABLE)
+             Failure(c, 7, "Game runtime callback was refused");
+     } catch (...) {}
+ }
+ void DrawUnits(Context& c, const CabbirdUiServiceV1* ui) {
++    c.unitUiVisibleUntil.store(GetTickCount64() + 1500, std::memory_order_relaxed);
+     if (!ui->button || !ui->input_uint32 || !ui->text) return;
+     if (ui->separator) ui->separator(ui->user);
+     ui->checkbox(ui->user, StringView(c.text.Text("units.auto", "Complete nearby playables")), &c.settings.unitAuto);
+diff --git a/plugins/NoCameraFade/plugin.cpp b/plugins/NoCameraFade/plugin.cpp
+index 8e0e83b5229e4a4541b3b25040988b5a508fd56e..7baa5cd671432d21a5ebdcf60cedf1d43a980d7e 100644
+--- a/plugins/NoCameraFade/plugin.cpp
++++ b/plugins/NoCameraFade/plugin.cpp
+@@ -173,10 +173,15 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw,const CabbirdIl2CppApiV2* api) noexc
+         if (!Bind(c,*api)) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+         const auto now=std::chrono::steady_clock::now();
+         if (now>=c.next_scan) {
+-            c.next_scan=now+std::chrono::milliseconds(500);
+-            if (!Discover(c,*api)) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
++            if (!Discover(c,*api)) {
++                c.next_scan=now+std::chrono::milliseconds(500);
++                return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
++            }
++            c.next_scan=now+std::chrono::milliseconds(c.owned.empty()?500:3000);
+         }
+-        return ApplyOwned(c,*api)?Ok():Status(CABBIRD_STATUS_V1_FAILED);
++        if (ApplyOwned(c,*api)) return Ok();
++        c.next_scan={};
++        return Status(CABBIRD_STATUS_V1_FAILED);
+     } catch (...) {return Status(CABBIRD_STATUS_V1_FAILED);}
+ }
+ 
+diff --git a/src/plugin/plugin_manager.cpp b/src/plugin/plugin_manager.cpp
+index 5337584ee6799175465b29520f090261f97a91f8..9ad58e71643920b8620b837f0ff28f42235e84bd 100644
+--- a/src/plugin/plugin_manager.cpp
++++ b/src/plugin/plugin_manager.cpp
+@@ -6430,11 +6430,33 @@ void PluginManager::SetUiService(const CabbirdUiServiceV1* service) {
+     RetryWaitingPlugins();
+ }
+ 
++bool PluginManager::HasHiddenRenderWork() const noexcept {
++    for (const auto& plugin : plugins_) {
++        if (plugin == nullptr || plugin->faulted || !plugin->started ||
++            plugin->descriptor_v1.on_draw == nullptr || ui_service_ == nullptr) {
++            continue;
++        }
++        if (plugin->service_context.capabilities.HasCapability("ui-overlay-persistent") &&
++            plugin->service_context.capabilities.HasCapability("ui-overlay")) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ void PluginManager::PublishInputFrame(
+     const cabbird::InputFrameState& frame, const cabbird::InputUiCaptureState capture) {
+     static_cast<void>(input_service_.AdvanceFrame(frame, capture));
+ }
+ 
++cabbird::InputPollingInterest PluginManager::InputPollingInterest() const noexcept {
++    try {
++        return input_service_.PollingInterest();
++    } catch (...) {
++        return {};
++    }
++}
++
+ void PluginManager::PublishUiCapture(const cabbird::InputUiCaptureState capture) {
+     static_cast<void>(input_service_.RecordUiCapture(capture));
+ }
+diff --git a/src/render/dx11/embedded_host_internal.hpp b/src/render/dx11/embedded_host_internal.hpp
+index 439ba38bbe638dbf87c827c785efe2571e3070d0..472abc79ccb6ca0b99eac85963be2964566a8b9a 100644
+--- a/src/render/dx11/embedded_host_internal.hpp
++++ b/src/render/dx11/embedded_host_internal.hpp
+@@ -154,6 +154,7 @@ struct EmbeddedInputMailbox {
+     float last_published_mouse_y{};
+     std::int64_t pending_wheel_delta{};
+     bool mouse_position_published{};
++    std::atomic_bool last_foreground_focused{false};
+     bool reset_pending{};
+     cabbird::InputResetReason reset_reason{cabbird::InputResetReason::None};
+ };
+diff --git a/src/render/dx11/embedded_input.cpp b/src/render/dx11/embedded_input.cpp
+index c331898c5a78b1cf6260329b452281be0ad03a77..8727d481d7caa2d804f53d92cc3030d64829e1fe 100644
+--- a/src/render/dx11/embedded_input.cpp
++++ b/src/render/dx11/embedded_input.cpp
+@@ -112,6 +112,7 @@ void ClearInputMailbox(
+     mailbox.last_published_mouse_y = 0.0F;
+     mailbox.pending_wheel_delta = 0;
+     mailbox.mouse_position_published = false;
++    mailbox.last_foreground_focused.store(false, std::memory_order_release);
+     mailbox.reset_pending = true;
+     mailbox.reset_reason = reason;
+ }
+@@ -218,35 +219,96 @@ void RecordMouseMessage(
+     }
+ }
+ 
+-void ReconcileAsyncInput(EmbeddedState& state, EmbeddedInputMailbox& mailbox) noexcept {
+-    // GetAsyncKeyState reads the desktop-wide keyboard state, which would leak
+-    // keystrokes typed into other applications into game-local input (and
+-    // therefore into plugin hotkeys). Only reconcile physical keys while the
+-    // game window owns the foreground.
+-    const bool foreground =
++struct PolledAsyncInput final {
++    bool foreground{};
++    bool full_poll{};
++    bool has_cursor{};
++    float mouse_x{};
++    float mouse_y{};
++    cabbird::InputPollingInterest interest;
++    std::array<bool, cabbird::kInputKeyCount> keys{};
++    std::array<bool, 5> mouse_buttons{};
++};
++
++PolledAsyncInput SampleAsyncInputOutsideLock(
++    const EmbeddedState& state,
++    const EmbeddedInputMailbox& mailbox) noexcept {
++    PolledAsyncInput polled;
++    polled.foreground =
+         state.window != nullptr && GetForegroundWindow() == state.window;
+-    mailbox.frame.window_focused = foreground;
+-    if (!foreground) {
+-        mailbox.frame.keys.fill(false);
+-        mailbox.frame.mouse_buttons.fill(false);
+-        UpdateModifiers(mailbox.frame);
+-        return;
+-    }
+-    for (std::size_t key = 1; key < mailbox.frame.keys.size(); ++key) {
+-        mailbox.frame.keys[key] =
+-            (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
++    if (!polled.foreground) return polled;
++
++    const bool was_foreground =
++        mailbox.last_foreground_focused.load(std::memory_order_acquire);
++    if (state.plugins != nullptr) {
++        polled.interest = state.plugins->InputPollingInterest();
+     }
++    polled.full_poll = !was_foreground || polled.interest.full_key_snapshot;
++
+     constexpr UINT mouse_virtual_keys[]{
+         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+-    for (std::size_t index{}; index < std::size(mouse_virtual_keys); ++index) {
+-        mailbox.frame.mouse_buttons[index] =
+-            (GetAsyncKeyState(static_cast<int>(mouse_virtual_keys[index])) & 0x8000) != 0;
++    if (polled.full_poll) {
++        for (std::size_t key = 1; key < polled.keys.size(); ++key) {
++            polled.keys[key] =
++                (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
++        }
++        for (std::size_t index{}; index < std::size(mouse_virtual_keys); ++index) {
++            polled.mouse_buttons[index] =
++                (GetAsyncKeyState(static_cast<int>(mouse_virtual_keys[index])) & 0x8000) != 0;
++        }
++    } else {
++        for (std::size_t key = 1; key < polled.keys.size(); ++key) {
++            if (!polled.interest.watched_keys[key]) continue;
++            polled.keys[key] =
++                (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
++        }
++        for (std::size_t index{}; index < std::size(mouse_virtual_keys); ++index) {
++            if (!polled.interest.watched_mouse_buttons[index]) continue;
++            polled.mouse_buttons[index] =
++                (GetAsyncKeyState(static_cast<int>(mouse_virtual_keys[index])) & 0x8000) != 0;
++        }
+     }
++
+     POINT cursor{};
+     if (state.window != nullptr && GetCursorPos(&cursor) &&
+         ScreenToClient(state.window, &cursor)) {
+-        mailbox.frame.mouse_x = static_cast<float>(cursor.x);
+-        mailbox.frame.mouse_y = static_cast<float>(cursor.y);
++        polled.has_cursor = true;
++        polled.mouse_x = static_cast<float>(cursor.x);
++        polled.mouse_y = static_cast<float>(cursor.y);
++    }
++    return polled;
++}
++
++void ApplyPolledAsyncInputLocked(
++    const PolledAsyncInput& polled, EmbeddedInputMailbox& mailbox) noexcept {
++    mailbox.last_foreground_focused.store(polled.foreground, std::memory_order_release);
++    mailbox.frame.window_focused = polled.foreground;
++    if (!polled.foreground) {
++        mailbox.frame.keys.fill(false);
++        mailbox.frame.mouse_buttons.fill(false);
++        UpdateModifiers(mailbox.frame);
++        return;
++    }
++    if (polled.full_poll) {
++        mailbox.frame.keys = polled.keys;
++        for (std::size_t index{}; index < polled.mouse_buttons.size(); ++index) {
++            mailbox.frame.mouse_buttons[index] = polled.mouse_buttons[index];
++        }
++    } else {
++        for (std::size_t key = 1; key < mailbox.frame.keys.size(); ++key) {
++            if (polled.interest.watched_keys[key]) {
++                mailbox.frame.keys[key] = polled.keys[key];
++            }
++        }
++        for (std::size_t index{}; index < polled.mouse_buttons.size(); ++index) {
++            if (polled.interest.watched_mouse_buttons[index]) {
++                mailbox.frame.mouse_buttons[index] = polled.mouse_buttons[index];
++            }
++        }
++    }
++    if (polled.has_cursor) {
++        mailbox.frame.mouse_x = polled.mouse_x;
++        mailbox.frame.mouse_y = polled.mouse_y;
+     }
+     UpdateModifiers(mailbox.frame);
+ }
+@@ -258,6 +320,7 @@ struct DrainedInputFrame final {
+ 
+ DrainedInputFrame DrainInputFrame(EmbeddedState& state) noexcept {
+     EmbeddedInputMailbox& mailbox = state.input_mailbox;
++    const PolledAsyncInput polled = SampleAsyncInputOutsideLock(state, mailbox);
+     std::scoped_lock lock(mailbox.mutex);
+     if (mailbox.reset_pending) {
+         const cabbird::InputResetReason reason = mailbox.reset_reason;
+@@ -266,7 +329,7 @@ DrainedInputFrame DrainInputFrame(EmbeddedState& state) noexcept {
+         return {{}, reason};
+     }
+ 
+-    ReconcileAsyncInput(state, mailbox);
++    ApplyPolledAsyncInputLocked(polled, mailbox);
+     cabbird::InputFrameState frame = mailbox.frame;
+     frame.timestamp_milliseconds = static_cast<std::uint64_t>(GetTickCount64());
+     if (mailbox.mouse_position_published) {
+@@ -489,16 +552,22 @@ void RecordEmbeddedInputMessage(
+ 
+ EmbeddedMenuHotkeyActions ConsumeEmbeddedMenuHotkeys(
+     EmbeddedState& state, unsigned menu_key, unsigned hide_all_key, bool recording_menu_key) {
+-    std::scoped_lock lock(state.input_mailbox.mutex);
+     const bool focused =
+         state.window != nullptr && GetForegroundWindow() == state.window;
+-    const auto consume = [&](cabbird::PlatformMenuHotkey& hotkey, unsigned key) {
+-        const int key_state = GetAsyncKeyState(static_cast<int>(key));
++    const int menu_key_state =
++        menu_key != 0 ? GetAsyncKeyState(static_cast<int>(menu_key)) : 0;
++    const int hide_all_key_state = hide_all_key != 0
++        ? (hide_all_key == menu_key ? menu_key_state
++                                    : GetAsyncKeyState(static_cast<int>(hide_all_key)))
++        : 0;
++    std::scoped_lock lock(state.input_mailbox.mutex);
++    const auto consume = [&](cabbird::PlatformMenuHotkey& hotkey, unsigned key, int key_state) {
+         hotkey.Configure(key, key_state);
+         return hotkey.Consume(recording_menu_key, focused, key_state);
+     };
+-    const bool toggle_menu = consume(state.input_mailbox.menu_hotkey, menu_key);
+-    const bool toggle_hide_all = consume(state.input_mailbox.hide_all_hotkey, hide_all_key);
++    const bool toggle_menu = consume(state.input_mailbox.menu_hotkey, menu_key, menu_key_state);
++    const bool toggle_hide_all =
++        consume(state.input_mailbox.hide_all_hotkey, hide_all_key, hide_all_key_state);
+     // A manually edited conflicting INI must not make one key run both actions.
+     return {toggle_menu, toggle_hide_all && menu_key != hide_all_key};
+ }
+diff --git a/src/render/dx11/embedded_renderer.cpp b/src/render/dx11/embedded_renderer.cpp
+index 69e4792136f41e4c8c4b38748d1247e106a771a0..25eb487e8e71571511d7c29ecf8d5a4df17ead08 100644
+--- a/src/render/dx11/embedded_renderer.cpp
++++ b/src/render/dx11/embedded_renderer.cpp
+@@ -860,6 +860,30 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
+ 
+     PerformanceTimer ui_timer(
+         state->performance, EmbeddedPerformanceStage::RenderUi, sampled);
++    const bool skip_imgui_frame = !probing && cabbird::HostUiAllHidden() &&
++        !state->plugins->HasHiddenRenderWork();
++    if (skip_imgui_frame) {
++        if (state->menu_cursor_active) UpdateMenuCursor(*state, false);
++        auto phase_started = sampled ? std::chrono::steady_clock::now()
++                                     : std::chrono::steady_clock::time_point{};
++        const bool input_frame_published = PublishEmbeddedInputFrame(*state);
++        if (sampled) {
++            const auto phase_completed = std::chrono::steady_clock::now();
++            state->performance.Record(
++                EmbeddedPerformanceStage::RenderInput,
++                phase_completed - phase_started);
++            phase_started = phase_completed;
++        }
++        if (input_frame_published) PublishEmbeddedUiCapture(*state);
++        if (sampled) {
++            state->performance.Record(
++                EmbeddedPerformanceStage::RenderCapture,
++                std::chrono::steady_clock::now() - phase_started);
++        }
++        plugin_frame_lock.unlock();
++        NotifyRenderThread(*state, capture_generation);
++        ui_timer.Stop();
++    } else {
+     {
+         const auto prepare_started = sampled ? std::chrono::steady_clock::now()
+                                              : std::chrono::steady_clock::time_point{};
+@@ -966,6 +990,7 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
+             std::chrono::steady_clock::now() - finalize_started);
+     }
+     ui_timer.Stop();
++    }
+ 
+     PerformanceTimer command_timer(
+         state->performance, EmbeddedPerformanceStage::RenderCommands, sampled);
+@@ -973,7 +998,7 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
+         static_cast<void>(ReleaseGraphics(*state, RendererLifecycle::DeviceLost));
+         return;
+     }
+-    ImDrawData* const draw_data = ImGui::GetDrawData();
++    ImDrawData* const draw_data = skip_imgui_frame ? nullptr : ImGui::GetDrawData();
+     // Even an empty UI frame needs a usable target before it can keep this
+     // chain selected; a failed GetBuffer must not renew its ownership timeout.
+     if (!CreateD3D11RenderTarget(*state) || state->d3d11_render_target.Get() == nullptr) {
+@@ -982,12 +1007,12 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
+         ReportEmbeddedGate(*state, "could not acquire the current D3D11 back buffer");
+         return;
+     }
+-    if (HasOverlayDrawCommands(draw_data)) {
++    if (draw_data != nullptr && HasOverlayDrawCommands(draw_data)) {
+         cabbird::glass::RenderDrawData(state->d3d11_context, draw_data,
+             state->d3d11_render_target.Get());
+     }
+     ReleaseD3D11RenderTarget(*state);
+-    state->completed_ui_frame = true;
++    state->completed_ui_frame = !skip_imgui_frame;
+     state->last_source_present = std::chrono::steady_clock::now();
+     command_timer.Stop();
+     // Lifecycle mutations are submitted only after the render mutex and the
+diff --git a/src/ui/input_service.cpp b/src/ui/input_service.cpp
+index 21c002a32c552772c97487f68ff9b3d135e6fa1d..34dc1cd909e3fdb194722857fac4eddef84af3f6 100644
+--- a/src/ui/input_service.cpp
++++ b/src/ui/input_service.cpp
+@@ -2,7 +2,9 @@
+ 
+ #include "cabbird/plugin_scope.hpp"
+ 
++#include <array>
+ #include <atomic>
++#include <chrono>
+ #include <limits>
+ #include <mutex>
+ #include <unordered_map>
+@@ -22,6 +24,17 @@ constexpr InputCaptureFlags kKnownCaptureFlags =
+     ToFlags(InputCaptureFlag::Keyboard) |
+     ToFlags(InputCaptureFlag::Text);
+ 
++constexpr std::array<InputKey, 11> kModifierKeys{
++    0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5,
++};
++
++constexpr std::int64_t kSnapshotDemandWindowMs = 2000;
++
++[[nodiscard]] std::int64_t NowMilliseconds() noexcept {
++    return std::chrono::duration_cast<std::chrono::milliseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
+ void IncrementMonotonic(std::uint64_t& value) noexcept {
+     if (value != (std::numeric_limits<std::uint64_t>::max)()) ++value;
+ }
+@@ -169,7 +182,6 @@ public:
+             next.mouse_buttons = state.mouse_buttons;
+ 
+             std::vector<InputTransition> transitions;
+-            transitions.reserve(kInputKeyCount + kInputMouseButtonCount);
+             const bool regained_focus = state.window_focused && !window_focused_;
+             window_focused_ = state.window_focused;
+             // Treat held controls as current state after focus returns, not fresh presses.
+@@ -183,7 +195,7 @@ public:
+             result.snapshot = snapshot_;
+             result.ui_capture = capture_;
+             result.transitions = transitions_;
+-            if (state.window_focused)
++            if (state.window_focused && !result.transitions.empty())
+                 CollectDispatchesLocked(*capture_, result.transitions, pending);
+         }
+         Dispatch(std::move(pending));
+@@ -207,7 +219,6 @@ public:
+         next.mouse_buttons.fill(false);
+ 
+         std::vector<InputTransition> transitions;
+-        transitions.reserve(kInputKeyCount + kInputMouseButtonCount);
+         AppendTransitions(snapshot_, next, transitions);
+         snapshot_ = next;
+         transitions_ = transitions;
+@@ -228,11 +239,13 @@ public:
+     }
+ 
+     [[nodiscard]] InputSnapshot Snapshot() const {
++        RecordSnapshotQuery();
+         std::scoped_lock lock(mutex_);
+         return snapshot_;
+     }
+ 
+     [[nodiscard]] std::vector<InputTransition> Transitions() const {
++        RecordSnapshotQuery();
+         std::scoped_lock lock(mutex_);
+         return transitions_;
+     }
+@@ -243,11 +256,13 @@ public:
+     }
+ 
+     [[nodiscard]] bool WasPressed(const InputControl control) const {
++        RecordSnapshotQuery();
+         std::scoped_lock lock(mutex_);
+         return snapshot_.WasPressed(control);
+     }
+ 
+     [[nodiscard]] bool WasReleased(const InputControl control) const {
++        RecordSnapshotQuery();
+         std::scoped_lock lock(mutex_);
+         return snapshot_.WasReleased(control);
+     }
+@@ -331,6 +346,9 @@ public:
+             Deactivate(entry->handle);
+             return {HotkeyRegistrationStatus::ScopeUnavailable, {}, std::nullopt};
+         }
++        if (!entry->counted_as_active.exchange(true, std::memory_order_acq_rel)) {
++            active_hotkey_count_.fetch_add(1, std::memory_order_release);
++        }
+ 
+         return {HotkeyRegistrationStatus::Registered, entry->handle, std::nullopt};
+     }
+@@ -372,6 +390,44 @@ public:
+         return count;
+     }
+ 
++    [[nodiscard]] InputPollingInterest PollingInterest() const {
++        InputPollingInterest interest;
++        const std::int64_t deadline =
++            snapshot_poll_deadline_ms_.load(std::memory_order_acquire);
++        if (deadline != 0 && NowMilliseconds() <= deadline) {
++            interest.full_key_snapshot = true;
++            return interest;
++        }
++        if (active_hotkey_count_.load(std::memory_order_acquire) == 0) {
++            return interest;
++        }
++        bool need_modifiers{};
++        std::scoped_lock lock(mutex_);
++        for (const auto& [unused_handle, entry] : hotkeys_) {
++            static_cast<void>(unused_handle);
++            if (!entry->active.load(std::memory_order_acquire) ||
++                !entry->registered.load(std::memory_order_acquire)) {
++                continue;
++            }
++            const InputControl trigger = entry->spec.trigger;
++            if (trigger.kind == InputControlKind::Key && trigger.code < kInputKeyCount) {
++                interest.watched_keys[trigger.code] = true;
++            } else if (trigger.kind == InputControlKind::MouseButton &&
++                       trigger.code < kInputMouseButtonCount) {
++                interest.watched_mouse_buttons[trigger.code] = true;
++            }
++            if (entry->spec.exact_modifiers || entry->spec.modifiers != 0) {
++                need_modifiers = true;
++            }
++        }
++        if (need_modifiers) {
++            for (const InputKey key : kModifierKeys) {
++                interest.watched_keys[key] = true;
++            }
++        }
++        return interest;
++    }
++
+     void DeactivateAll() noexcept {
+         std::unordered_map<std::uint64_t, std::shared_ptr<Entry>> entries;
+         {
+@@ -380,7 +436,9 @@ public:
+                 static_cast<void>(unused_handle);
+                 entry->active.store(false, std::memory_order_release);
+                 entry->registered.store(false, std::memory_order_release);
++                entry->counted_as_active.store(false, std::memory_order_release);
+             }
++            active_hotkey_count_.store(0, std::memory_order_release);
+             entries.swap(hotkeys_);
+         }
+     }
+@@ -395,9 +453,15 @@ private:
+         HotkeyCallback callback;
+         std::atomic_bool active{true};
+         std::atomic_bool registered{};
++        std::atomic_bool counted_as_active{};
+         std::atomic<std::uint64_t> resource_token{};
+     };
+ 
++    void RecordSnapshotQuery() const noexcept {
++        snapshot_poll_deadline_ms_.store(
++            NowMilliseconds() + kSnapshotDemandWindowMs, std::memory_order_release);
++    }
++
+     struct PendingDispatch final {
+         std::string owner;
+         std::uint64_t generation{};
+@@ -479,6 +543,9 @@ private:
+             entry = std::move(found->second);
+             entry->active.store(false, std::memory_order_release);
+             entry->registered.store(false, std::memory_order_release);
++            if (entry->counted_as_active.exchange(false, std::memory_order_acq_rel)) {
++                active_hotkey_count_.fetch_sub(1, std::memory_order_release);
++            }
+             hotkeys_.erase(found);
+         }
+     }
+@@ -492,6 +559,8 @@ private:
+     std::uint64_t capture_sequence_{};
+     std::unordered_map<std::uint64_t, std::shared_ptr<Entry>> hotkeys_;
+     std::uint64_t next_hotkey_{1};
++    std::atomic_size_t active_hotkey_count_{0};
++    mutable std::atomic_int64_t snapshot_poll_deadline_ms_{0};
+ };
+ 
+ InputService::InputService(HotkeyDispatcher dispatcher)
+@@ -555,4 +624,8 @@ std::size_t InputService::HotkeyCount() const {
+     return impl_->HotkeyCount();
+ }
+ 
++InputPollingInterest InputService::PollingInterest() const {
++    return impl_->PollingInterest();
++}
++
+ }  // namespace cabbird
+diff --git a/src/ui/platform_host.cpp b/src/ui/platform_host.cpp
+index cdf08f0b93c049e564d9e29083b9cab2ffd2b630..7ffdbd0036f527b21ca595b8b27f4b7ff4246ad8 100644
+--- a/src/ui/platform_host.cpp
++++ b/src/ui/platform_host.cpp
+@@ -1178,7 +1178,10 @@ public:
+             return;
+         }
+         settings_hotkey_capture_drawn_ = false;
+-        RefreshSnapshot(measure);
++        const bool shell_collapsed_now = !notice_pending && ManagementShellCollapsed();
++        const bool expanding_shell =
++            !notice_pending && management_shell_was_collapsed_ && !shell_collapsed_now;
++        RefreshSnapshot(measure, shell_collapsed_now, expanding_shell);
+         ApplySettingsPreview();
+         phase_started = measure ? std::chrono::steady_clock::now()
+                                 : std::chrono::steady_clock::time_point{};
+@@ -2060,9 +2063,17 @@ private:
+         return catalog_cache_;
+     }
+ 
+-    void RefreshSnapshot(const bool measure) {
++    void RefreshSnapshot(
++        const bool measure,
++        const bool shell_collapsed = false,
++        const bool force_refresh = false) {
++        if (shell_collapsed && !force_refresh && model_.PendingOperations().empty()) {
++            return;
++        }
+         const auto now = std::chrono::steady_clock::now();
+-        if (now < next_snapshot_refresh_ && model_.PendingOperations().empty()) return;
++        if (!force_refresh && now < next_snapshot_refresh_ && model_.PendingOperations().empty()) {
++            return;
++        }
+         next_snapshot_refresh_ = now + std::chrono::milliseconds(100);
+         const auto refresh_started = measure ? std::chrono::steady_clock::now()
+                                              : std::chrono::steady_clock::time_point{};

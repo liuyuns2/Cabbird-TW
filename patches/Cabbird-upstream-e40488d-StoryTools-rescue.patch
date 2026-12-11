@@ -1,0 +1,81 @@
+diff --git a/plugins/StoryTools/tasks.hpp b/plugins/StoryTools/tasks.hpp
+index 3c7260b8e110cf93f9682fe01fa9c6cb224418ce..9531c38366ddc05c7fe59575bac7eadd989a3129 100644
+--- a/plugins/StoryTools/tasks.hpp
++++ b/plugins/StoryTools/tasks.hpp
+@@ -174,17 +174,17 @@ public:
+         return hit;
+     }
+ 
++    // Brings missing task objects back. It never reports task progress: whether a step is done is for the game to decide.
+     struct RescueResult { bool failed{}; std::vector<std::string> errors; };
+     RescueResult Rescue(game::Values& v) {
+         auto* manager = Manager(v);
+         RescueResult result;
+-        int recovered{}; // Objects and targets only: the scene refreshes nearly always succeed.
++        int recovered{}; // Objects only: the scene refreshes nearly always succeed.
+         const auto attempt = [&](auto action) {
+             try { action(); return true; }
+             catch (const std::exception& error) { result.errors.emplace_back(error.what()); return false; }
+         };
+-        Object *store{}, *dungeon{}, *map{};
+-        attempt([&] { store = v.Store("Lens.Gameplay.UI.TaskStore"); });
++        Object *dungeon{}, *map{};
+         attempt([&] { dungeon = v.Static(kWorld, "get_DungeonMgr"); });
+         attempt([&] { map = Map(v); });
+         attempt([&] { RestoreTaskObjectVisibility(v, manager); });
+@@ -224,27 +224,14 @@ public:
+                 const int nodeId = v.Int(v.Call(manager, "GetExcuteNode", {v.Box(task)})); auto* node = Node(v, manager, task, nodeId); auto conditions = v.Items(v.Get(node, "conditionList"));
+                 if (inDungeon && !conditions.empty() && std::all_of(conditions.begin(), conditions.end(), [&](Object* c) { return ShortType(v, c) == "TaskCondDungeonData"; })) return;
+                 handled = true;
+-                attempt([&] {
+-                    if (!v.Items(v.Get(node, "beforActionList")).empty() && !v.Bool(v.Call(store, "GetTaskNodeBeforIsFinish", {v.Box(task), v.Box(nodeId)})))
+-                        v.Call(store, "ReqTaskClientBeforeSave", {v.Box(task), v.Box(nodeId), nullptr});
+-                });
+-                auto* indices = v.r.NewGeneric("System.Collections.Generic.List`1", {"System.Int32"});
+                 for (auto* condition : conditions) {
+-                    const int index = v.Int(v.Get(condition, "index")); v.Call(indices, "Add", {v.Box(index)});
+                     if (auto* mapData = v.Get(condition, "mapData")) try_respawn(v.Int(v.Get(mapData, "targetId")));
+                     for (auto* mapData : v.Items(v.Get(condition, "mapDatas"))) try_respawn(v.Int(v.Get(mapData, "targetId")));
+                     for (auto key : {"npcId", "worldMapId", "createNpcId"}) {
+                         const int object = v.Int(v.Get(condition, key));
+                         if (object > 0) { try_respawn(object); break; }
+                     }
+-                    Target target{task, nodeId, index}; const auto type = ShortType(v, condition);
+-                    if (type == "TaskCondGuidedAchievementsData" || serverSide_.contains(Key(target))) continue;
+-                    // Recovery covers every task in the scene, so it must not operate mechanisms for the player.
+-                    attempt([&] { const auto request = For(v, condition, type, task); Send(v, request, target, nullptr, true); ++recovered; });
+                 }
+-                if (!v.Items(v.Get(node, "taskCondAfterActionList")).empty()) attempt([&] { v.Call(store, "ReqTaskClientCondAfterSave", {v.Box(task), v.Box(nodeId), indices, nullptr}); });
+-                if (!v.Items(v.Get(node, "afterActionList")).empty() && v.Int(v.Call(manager, "GetExcuteNode", {v.Box(task)})) == nodeId)
+-                    attempt([&] { v.Call(store, "ReqTaskClientAfterSave", {v.Box(task), v.Box(nodeId), nullptr}); });
+             });
+             if (handled && inDungeon) break;
+         }
+@@ -331,7 +318,7 @@ private:
+         const int interaction = v.r.Enum("Protocal.Cs.WorldObjInteractType", "InteractNormal");
+         v.Call(map, "TryInteractObject", {v.Box(id), v.Box(0), v.Box(false), v.Box(interaction), v.Box(false), callback, v.Box(0), v.Box(0), nullptr, v.Box<std::uint32_t>(0), v.Box<std::uint32_t>(0)});
+     }
+-    static void Send(game::Values& v, const Request& request, Target target, Object* callback, bool chests_only = false) {
++    static void Send(game::Values& v, const Request& request, Target target, Object* callback) {
+         if (request.method == "interact") {
+             n::Require(World(v) == request.scene, "Task target is in another scene"); auto* map = Map(v);
+             if (v.Bool(v.Call(map, "IsObjectComplete", {v.Box(request.object)}))) return;
+@@ -341,8 +328,7 @@ private:
+             auto* unit = v.r.Invoke(v.r.Method(v.r.Api().v1.il2cpp_object_get_class(worldMap), "GetWorldMapUnit",
+                 "Azur.Gameplay.Units.World.WorldUnit", {"System.Int32"}), worldMap, {&object});
+             n::Require(unit != nullptr, "Move near the task target first");
+-            n::Require((!chests_only || v.Text(v.Call(v.Get(unit, "ObjectType"), "ToString")).starts_with("Chest")) &&
+-                v.Bool(v.Call(map, "IsObjectActive", {v.Box(request.object)})), "Interact with this target manually");
++            n::Require(v.Bool(v.Call(map, "IsObjectActive", {v.Box(request.object)})), "Interact with this target manually");
+             Interact(v, map, request.object, callback); return;
+         }
+         auto* store = v.Store("Lens.Gameplay.UI.TaskStore");
+@@ -429,7 +415,7 @@ private:
+             if (v.Bool(v.Get(data, "complete")) || v.Bool(v.Get(state, "complete"))) return false;
+             v.Set(data, "active", v.Box(true));
+             current_step = v.Int(v.Get(state, "step"));
+-        }
++        } else if (v.Bool(v.Call(map, "IsObjectComplete", {v.Box(id)}))) return false;
+         bool refreshed{};
+         std::string failure;
+         const auto refresh = [&](auto action) {

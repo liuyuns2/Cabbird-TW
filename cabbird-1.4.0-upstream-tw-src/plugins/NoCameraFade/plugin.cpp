@@ -43,6 +43,7 @@ struct PluginState {
     CabbirdIl2CppClassV1* target{};
     const CabbirdMethodInfoV1* find{};
     std::array<Field*, kFields.size()> fields{};
+    Field* native{}; // UnityEngine.Object.m_CachedPtr: null once destroyed.
     std::vector<Owned> owned; // Game only; instances are held through GC handles.
     std::chrono::steady_clock::time_point next_scan{};
     bool bound{};
@@ -94,6 +95,9 @@ bool Bind(PluginState& c, const CabbirdIl2CppApiV2& api) {
     if (!Succeeded(c.metadata->resolve_method(c.metadata->user,&request,&result)) || !find ||
         runtime.TypeName(api.v1.il2cpp_method_get_return_type(find))!="UnityEngine.Object[]" ||
         !(api.v1.il2cpp_method_get_flags(find,&implementation)&0x10U)) return false;
+    c.native=api.v1.il2cpp_class_get_field_from_name(unity_object,"m_CachedPtr");
+    if (c.native && (runtime.TypeName(api.v1.il2cpp_field_get_type(c.native))!="System.IntPtr" ||
+        (api.v1.il2cpp_field_get_flags(c.native)&0x10U))) c.native=nullptr;
     c.target=target;c.find=find;c.fields=fields;c.bound=true;
     return true;
 }
@@ -131,9 +135,20 @@ bool Discover(PluginState& c,const CabbirdIl2CppApiV2& api) {
 }
 
 bool ApplyOwned(PluginState& c,const CabbirdIl2CppApiV2& api) {
-    for (auto& value:c.owned) {
+    for (std::size_t index{};index<c.owned.size();) {
+        auto& value=c.owned[index];
         auto* object=api.v1.il2cpp_gchandle_get_target(value.root);
         if (!object || api.v1.il2cpp_object_get_class(object)!=c.target) return false;
+        // The handle keeps a destroyed camera's managed half; look for its successor at once.
+        void* alive=&c;
+        if (c.native) api.v1.il2cpp_field_get_value(object,c.native,&alive);
+        if (!alive) {
+            api.v1.il2cpp_gchandle_free(value.root);
+            c.owned.erase(c.owned.begin()+static_cast<std::ptrdiff_t>(index));
+            c.next_scan={};
+            continue;
+        }
+        ++index;
         for (std::size_t i{};i<c.fields.size();++i) {
             float current{};api.v1.il2cpp_field_get_value(object,c.fields[i],&current);
             if (!std::isfinite(current)) return false;
@@ -173,10 +188,15 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw,const CabbirdIl2CppApiV2* api) noexc
         if (!Bind(c,*api)) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto now=std::chrono::steady_clock::now();
         if (now>=c.next_scan) {
-            c.next_scan=now+std::chrono::milliseconds(500);
-            if (!Discover(c,*api)) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+            if (!Discover(c,*api)) {
+                c.next_scan=now+std::chrono::milliseconds(500);
+                return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+            }
+            c.next_scan=now+std::chrono::milliseconds(c.owned.empty()||!c.native?500:3000);
         }
-        return ApplyOwned(c,*api)?Ok():Status(CABBIRD_STATUS_V1_FAILED);
+        if (ApplyOwned(c,*api)) return Ok();
+        c.next_scan={};
+        return Status(CABBIRD_STATUS_V1_FAILED);
     } catch (...) {return Status(CABBIRD_STATUS_V1_FAILED);}
 }
 

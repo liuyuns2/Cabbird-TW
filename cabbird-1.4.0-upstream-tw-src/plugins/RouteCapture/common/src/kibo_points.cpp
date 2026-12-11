@@ -40,7 +40,7 @@ std::uint32_t Kind(std::string_view code) {
 
 }  // namespace
 
-bool KiboCatalog::Load() {
+bool KiboCatalog::Load(bool traditional) {
     points_.clear();
     std::string_view table = data_sources::kibo_points;
     while (!table.empty()) {
@@ -48,7 +48,7 @@ bool KiboCatalog::Load() {
         const auto line = table.substr(0, end);
         table.remove_prefix(end == std::string_view::npos ? table.size() : end + 1);
         const auto f = Fields(line);
-        if (f.size() != 10 && f.size() != 11) continue;
+        if (f.size() < 10 || f.size() > 12) continue;
         KiboPoint point;
         point.kind = Kind(f[1]);
         if (!point.kind || !Number(f[0], point.scene) || !Number(f[2], point.position.x) ||
@@ -63,9 +63,11 @@ bool KiboCatalog::Load() {
                 point.elements |= 1u << element;
             elements.remove_prefix(comma == std::string_view::npos ? elements.size() : comma + 1);
         }
-        point.name_zh = f[8];
+        point.name_cn = f[8];
         point.name_ja = f[9];
-        if (f.size() == 11 && !Number(f[10], point.line)) point.line = 0;
+        if (f.size() > 11) point.name_tw = f[11];
+        point.name_zh = traditional && !point.name_tw.empty() ? point.name_tw : point.name_cn;
+        if (f.size() > 10 && !Number(f[10], point.line)) point.line = 0;
         points_.push_back(std::move(point));
     }
     return !points_.empty();

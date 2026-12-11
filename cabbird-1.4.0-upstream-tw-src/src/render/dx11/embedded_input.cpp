@@ -112,6 +112,7 @@ void ClearInputMailbox(
     mailbox.last_published_mouse_y = 0.0F;
     mailbox.pending_wheel_delta = 0;
     mailbox.mouse_position_published = false;
+    mailbox.was_foreground = false;
     mailbox.reset_pending = true;
     mailbox.reset_reason = reason;
 }
@@ -218,13 +219,17 @@ void RecordMouseMessage(
     }
 }
 
-void ReconcileAsyncInput(EmbeddedState& state, EmbeddedInputMailbox& mailbox) noexcept {
+void ReconcileAsyncInput(
+    EmbeddedState& state, EmbeddedInputMailbox& mailbox,
+    const cabbird::InputPollingInterest& interest) noexcept {
     // GetAsyncKeyState reads the desktop-wide keyboard state, which would leak
     // keystrokes typed into other applications into game-local input (and
     // therefore into plugin hotkeys). Only reconcile physical keys while the
     // game window owns the foreground.
     const bool foreground =
         state.window != nullptr && GetForegroundWindow() == state.window;
+    const bool everything = !mailbox.was_foreground || interest.full_key_snapshot;
+    mailbox.was_foreground = foreground;
     mailbox.frame.window_focused = foreground;
     if (!foreground) {
         mailbox.frame.keys.fill(false);
@@ -232,13 +237,17 @@ void ReconcileAsyncInput(EmbeddedState& state, EmbeddedInputMailbox& mailbox) no
         UpdateModifiers(mailbox.frame);
         return;
     }
+    // A control seen as held is always checked: its release message can be missed.
     for (std::size_t key = 1; key < mailbox.frame.keys.size(); ++key) {
+        if (!everything && !interest.watched_keys[key] && !mailbox.frame.keys[key]) continue;
         mailbox.frame.keys[key] =
             (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
     }
     constexpr UINT mouse_virtual_keys[]{
         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
     for (std::size_t index{}; index < std::size(mouse_virtual_keys); ++index) {
+        if (!everything && !interest.watched_mouse_buttons[index] &&
+            !mailbox.frame.mouse_buttons[index]) continue;
         mailbox.frame.mouse_buttons[index] =
             (GetAsyncKeyState(static_cast<int>(mouse_virtual_keys[index])) & 0x8000) != 0;
     }
@@ -258,6 +267,8 @@ struct DrainedInputFrame final {
 
 DrainedInputFrame DrainInputFrame(EmbeddedState& state) noexcept {
     EmbeddedInputMailbox& mailbox = state.input_mailbox;
+    const cabbird::InputPollingInterest interest = state.plugins != nullptr
+        ? state.plugins->InputPollingInterest() : cabbird::InputPollingInterest{};
     std::scoped_lock lock(mailbox.mutex);
     if (mailbox.reset_pending) {
         const cabbird::InputResetReason reason = mailbox.reset_reason;
@@ -266,7 +277,7 @@ DrainedInputFrame DrainInputFrame(EmbeddedState& state) noexcept {
         return {{}, reason};
     }
 
-    ReconcileAsyncInput(state, mailbox);
+    ReconcileAsyncInput(state, mailbox, interest);
     cabbird::InputFrameState frame = mailbox.frame;
     frame.timestamp_milliseconds = static_cast<std::uint64_t>(GetTickCount64());
     if (mailbox.mouse_position_published) {
@@ -394,6 +405,7 @@ LRESULT CALLBACK EmbeddedWindowProc(HWND window, UINT message, WPARAM wparam, LP
         RecordEmbeddedInputMessage(*state, message, wparam, lparam);
     }
     if (state != nullptr && state->renderer.load() == RendererLifecycle::Ready &&
+        !state->imgui_frames_skipped.load(std::memory_order_acquire) &&
         ImGui::GetCurrentContext() != nullptr) {
         // A locked window remains visible while menus are collapsed, but it
         // never owns input. The menu gate therefore precedes all ImGui flags.
@@ -489,16 +501,22 @@ void RecordEmbeddedInputMessage(
 
 EmbeddedMenuHotkeyActions ConsumeEmbeddedMenuHotkeys(
     EmbeddedState& state, unsigned menu_key, unsigned hide_all_key, bool recording_menu_key) {
-    std::scoped_lock lock(state.input_mailbox.mutex);
     const bool focused =
         state.window != nullptr && GetForegroundWindow() == state.window;
-    const auto consume = [&](cabbird::PlatformMenuHotkey& hotkey, unsigned key) {
-        const int key_state = GetAsyncKeyState(static_cast<int>(key));
+    const int menu_key_state =
+        menu_key != 0 ? GetAsyncKeyState(static_cast<int>(menu_key)) : 0;
+    const int hide_all_key_state = hide_all_key != 0
+        ? (hide_all_key == menu_key ? menu_key_state
+                                    : GetAsyncKeyState(static_cast<int>(hide_all_key)))
+        : 0;
+    std::scoped_lock lock(state.input_mailbox.mutex);
+    const auto consume = [&](cabbird::PlatformMenuHotkey& hotkey, unsigned key, int key_state) {
         hotkey.Configure(key, key_state);
         return hotkey.Consume(recording_menu_key, focused, key_state);
     };
-    const bool toggle_menu = consume(state.input_mailbox.menu_hotkey, menu_key);
-    const bool toggle_hide_all = consume(state.input_mailbox.hide_all_hotkey, hide_all_key);
+    const bool toggle_menu = consume(state.input_mailbox.menu_hotkey, menu_key, menu_key_state);
+    const bool toggle_hide_all =
+        consume(state.input_mailbox.hide_all_hotkey, hide_all_key, hide_all_key_state);
     // A manually edited conflicting INI must not make one key run both actions.
     return {toggle_menu, toggle_hide_all && menu_key != hide_all_key};
 }

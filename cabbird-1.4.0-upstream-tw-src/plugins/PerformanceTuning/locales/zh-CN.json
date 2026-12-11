@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "locale": "zh-CN",
+  "messages": {
+    "plugin.description": "可单独开关的性能调整：阴影与细节、游戏日志、内存清理、卡顿处理与统计，默认全部关闭，关闭后还原游戏原本的设置",
+    "window.title": "性能调整",
+
+    "tabs.hitches": "卡顿",
+    "tabs.shadows": "阴影与细节",
+    "tabs.logs": "日志",
+    "tabs.memory": "内存",
+    "tabs.stats": "统计",
+    "status.unsupported": "当前游戏版本不支持此功能",
+
+    "settings.enabled": "限制卡顿后的追赶（改为短暂变慢）",
+    "settings.maximum_delta_time": "单帧时间上限（秒）",
+    "text.current": "当前 {0} 秒，游戏默认 {1} 秒",
+    "text.steps": "每次卡顿最多追赶 {0} 步",
+
+    "settings.tune_shadows": "调整阴影与细节",
+    "settings.shadow_distance": "阴影距离（米）",
+    "settings.shadow_cascades": "阴影级联（1/2/4）",
+    "settings.shadow_resolution": "阴影分辨率（0-3）",
+    "settings.lod_bias": "远景细节",
+    "settings.disable_shadows": "完全关闭阴影",
+    "text.shadow_now": "当前阴影距离 {0} 米，远景细节 {1}",
+
+    "settings.tune_logs": "精简游戏日志",
+    "settings.strip_stack": "不记录调用栈",
+    "settings.mute_logs": "完全停止记录",
+    "text.logs_now": "游戏日志：{0}",
+    "text.muted": "已停止",
+    "text.active": "记录中",
+
+    "settings.clean_heap": "定时清理内存（会短暂卡顿）",
+    "settings.heap_interval": "清理间隔（分钟）",
+    "settings.clean_now": "立即清理",
+    "settings.reminder": "重启游戏提醒（分钟，0 为关闭）",
+    "text.restart_hint": "游戏已运行 {0} 分钟，建议重启以释放内存",
+
+    "settings.track_stats": "记录卡顿",
+    "stats.frames": "已统计 {0} 帧",
+    "stats.stalls": "超过 50 毫秒的卡顿：{0} 次（超过 100 毫秒 {1} 次，超过 200 毫秒 {2} 次）",
+    "stats.clamped": "被单帧上限截短：{0} 帧，共 {1} 毫秒",
+    "stats.last": "最近一次卡顿：{0} 毫秒（游戏计为 {1} 毫秒）",
+    "stats.max": "最长一次卡顿：{0} 毫秒（游戏计为 {1} 毫秒）",
+    "stats.reset": "重置统计",
+    "stats.logfile": "日志文件：{0}",
+
+    "log.apply_failed": "性能调整：无法更改游戏设置",
+    "log.restore_failed": "性能调整：未能还原全部游戏设置",
+    "log.save_failed": "性能调整：设置无法排队保存",
+    "log.draw_failed": "性能调整：窗口更新失败"
+  }
+}

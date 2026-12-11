@@ -73,7 +73,7 @@ public:
         aliases_.clear(); localized_species_.clear(); localized_index_ = 0;
         for (const auto& point : catalog.Points()) {
             auto& names = aliases_[point.species];
-            for (const auto* name : {&point.name_zh, &point.name_ja})
+            for (const auto* name : {&point.name_cn, &point.name_tw, &point.name_ja})
                 if (!name->empty() && std::find(names.begin(), names.end(), *name) == names.end()) names.push_back(*name);
         }
         for (const auto& [pet, names] : aliases_) { static_cast<void>(names); if (pet > 0) localized_species_.push_back(pet); }
@@ -393,6 +393,45 @@ private:
         std::string out;unsigned count{};
         for(const auto& row:rows_){if(row.distance>radius||!Alive(row)||out.find(row.name)!=out.npos)continue;
             if(++count>6)break;if(!out.empty())out+=", ";out+=row.name;}
+        return out;
+    }
+    // A list names this species, but the game gives the kibo another species number, which the lists go by.
+    bool OtherSpecies(const Row& row,const Settings& s)const{
+        if(kWorkKibo||kBossKibo||row.name.empty())return false;
+        return std::any_of(aliases_.begin(),aliases_.end(),[&](const auto& item){
+            const auto& [pet,names]=item;
+            return pet!=row.petId&&std::find(names.begin(),names.end(),row.name)!=names.end()&&
+                std::any_of(names.begin(),names.end(),[&](const std::string& name){
+                    return mode_==6?NameMatch(s.killTargets.empty()?s.targets:s.killTargets,name):
+                        NameMatch(s.targets,name)||NameMatch(s.killTargets,name);});
+        });
+    }
+    // Why a kibo that is no target of a stop is left alone; empty if it is on no list.
+    std::string SkipReason(const Row& row,const Settings& s)const{
+        const bool kill=KillListed(row,s),capture=mode_!=6&&CaptureListed(row,s);
+        if(RecordOnly(row,s))return T("log.skip.record","special, only recorded");
+        if(kill||capture||Spared(row)){
+            if(visited_.contains(row.uuid))return T("log.skip.done","already dealt with");
+            if(row.boss&&s.skipBoss)return T("log.skip.boss","bosses are skipped");
+            if(kill&&!row.hostile)return T("log.skip.enemy","not an enemy");
+        }else if(!OtherSpecies(row,s))return {};
+        return F("log.skip.species","species number {0} does not match",{std::to_string(row.petId)});
+    }
+    // The kibo near a stop with the reason each is left alone; empty if none of them is on a list.
+    // `rest` is for a stop that had targets: only those on a list, without the ones it just dealt with.
+    template<class Inside> std::string Skipped(const Settings& s,const Inside& inside,bool rest=false)const{
+        std::vector<std::string> listed,others;
+        for(const auto& row:rows_){
+            if(!inside(row)||!Alive(row)||SpotTarget(row,s)||(rest&&visited_.contains(row.uuid)))continue;
+            auto reason=SkipReason(row,s);auto& to=reason.empty()?others:listed;
+            if(reason.empty())reason=T("log.skip.unlisted","not on a list");
+            auto entry=F("log.skip.entry","{0} ({1})",{row.name,reason});
+            if(std::find(to.begin(),to.end(),entry)==to.end())to.push_back(std::move(entry));
+        }
+        if(listed.empty())return {};
+        if(!rest)listed.insert(listed.end(),others.begin(),others.end());
+        std::string out;
+        for(std::size_t i{};i<listed.size()&&i<6;++i){if(i)out+=", ";out+=listed[i];}
         return out;
     }
     std::string NextStop(Round& round){
@@ -744,7 +783,10 @@ private:
                 if(job.weaken)aura_.Stop(r.Api());
                 visited_.insert(job.row.uuid);kill_.reset();return "idle";
             }
-        }else if(++job.hits>(job.weaken?20:50)){visited_.insert(job.row.uuid);kill_.reset();return "idle";}
+        }else if(++job.hits>(job.weaken?20:50)){
+            if(!job.weaken)Note(F("log.kill_gave_up","{0} is still alive after {1} attempts; left alone for this round",{job.row.name,std::to_string(job.hits-1)}));
+            visited_.insert(job.row.uuid);kill_.reset();return "idle";
+        }
         if(Squared(origin_,current->position)>std::pow(mode_==5||mode_==6?s.spotKillRadius:s.killRadius,2))return Travel(current->position,now,s.tpDelay);
         // The boss build weakens under the game's HP lock, so a burst cannot kill the special it wants.
         const bool locked=route_capture::kBossKibo&&job.weaken;
@@ -821,7 +863,9 @@ private:
                     const double reach=std::sqrt(Squared(origin_,stop))+radius;
                     if(!fresh&&reach<=kLoadedReach&&RowsCover(reach,now)&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){
                             return Squared(row.position,stop)<=std::pow(Reach(row,s,radius),2)&&SpotTarget(row,s);})){
-                        Note(F("log.spot_precheck","Stop {0} has no live target; not teleporting",{number}));
+                        const auto skipped=Skipped(s,[&](const Row& row){return Squared(row.position,stop)<=std::pow(Reach(row,s,radius),2);});
+                        Note(skipped.empty()?F("log.spot_precheck","Stop {0} has no live target; not teleporting",{number}):
+                            F("log.spot_precheck_skipped","Stop {0} has no kibo to deal with: {1}; not teleporting",{number,skipped}));
                         return NextStop(round);
                     }
                 }
@@ -891,11 +935,17 @@ private:
         // A scan begun after landing shows what this stop holds: leave once its targets are
         // handled, or at once when only unlisted kibo have loaded.
         if(landed&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){return within(row)&&SpotTarget(row,s);})){
-            if(round.activity){empty_stops_[key]=0;return NextStop(round);}
+            if(round.activity){
+                const auto rest=Skipped(s,within,true);
+                if(!rest.empty())Note(F("log.spot_rest","Stop {0}: left alone: {1}",{number,rest}));
+                empty_stops_[key]=0;return NextStop(round);
+            }
             const auto nearby=NearbyNames(radius);
             if(!nearby.empty()){
                 ++empty_stops_[key];
-                Note(F("log.spot_others","Stop {0} has only unlisted kibo ({1}); going on",{number,nearby}));
+                const auto skipped=Skipped(s,within);
+                Note(skipped.empty()?F("log.spot_others","Stop {0} has only unlisted kibo ({1}); going on",{number,nearby}):
+                    F("log.spot_skipped","Stop {0} has no kibo to deal with: {1}; going on",{number,skipped}));
                 return NextStop(round);
             }
         }

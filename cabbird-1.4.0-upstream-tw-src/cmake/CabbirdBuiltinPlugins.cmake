@@ -112,6 +112,11 @@ cabbird_add_plugin(WorldTools
     PACKAGE_NAME WorldTools)
 target_link_libraries(WorldTools PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(WorldTools PRIVATE /utf-8)
+cabbird_add_plugin(AutoShop
+    SOURCES plugins/AutoShop/plugin.cpp
+    MANIFEST plugins/AutoShop/manifest.json
+    PACKAGE_NAME AutoShop)
+target_link_libraries(AutoShop PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(CombatTools
     SOURCES plugins/CombatTools/plugin.cpp
@@ -363,6 +368,11 @@ cabbird_add_plugin(KeepOneHp
     MANIFEST plugins/KeepOneHp/manifest.json
     PACKAGE_NAME KeepOneHp)
 target_link_libraries(KeepOneHp PRIVATE nlohmann_json::nlohmann_json)
+
+cabbird_add_plugin(PerformanceTuning
+    SOURCES plugins/PerformanceTuning/plugin.cpp
+    MANIFEST plugins/PerformanceTuning/manifest.json
+    PACKAGE_NAME PerformanceTuning)
 
 if(MSVC AND CABBIRD_ENABLE_PLUGIN_PCH)
     # Shared precompiled header for in-tree builtin plugins (omitting <windows.h>

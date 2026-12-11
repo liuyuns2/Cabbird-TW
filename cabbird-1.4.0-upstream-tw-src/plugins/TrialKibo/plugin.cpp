@@ -235,6 +235,7 @@ struct SelectedGeneState {
 struct CatalogEntry {
     int32_t id{};
     std::string name;
+    std::string alias;     // the table's own name; saved forms may hold it
     int32_t rarity{};
     int32_t mount_tag{};   // 0=none, 1=ride, 2=fly
     int32_t elem{};        // 1=火 2=风 3=地 4=木 5=冰 6=水 7=雷 8=光 9=暗
@@ -460,14 +461,25 @@ void WriteSpecialTable() {
     g_files.WriteTable(std::string(kOutDir) + "\\special.json", rows);
 }
 
+// The shipped tables carry the Taiwan name next to the mainland one.
+std::string RowName(const nlohmann::json& row) {
+    const auto locale = g_text.Locale();
+    if (locale.starts_with("zh-TW") || locale.starts_with("zh-HK") || locale.starts_with("zh-Hant")) {
+        const auto found = row.find("name_tw");
+        if (found != row.end() && found->is_string()) return Trim(found->get<std::string>());
+    }
+    return Trim(row.at("name").get<std::string>());
+}
+
 NameTable LoadNameTable(const char* file_name) {
     NameTable table;
     for (const auto& row : g_files.ReadTable(std::string(kOutDir) + "\\" + file_name, {"id"}, {"name"})) {
         const auto id = row.at("id").get<std::int32_t>();
-        const auto name = Trim(row.at("name").get<std::string>());
+        const auto name = RowName(row);
         if (id == 0 || name.empty()) continue;
         table.by_id.emplace(id, name);
         table.by_name.emplace(name, id);
+        table.by_name.emplace(Trim(row.at("name").get<std::string>()), id);
     }
     return table;
 }
@@ -479,7 +491,8 @@ std::vector<CatalogEntry> LoadCatalogFile(const char* file_name, bool has_rarity
     for (const auto& row : rows) {
         CatalogEntry entry;
         entry.id = row.at("id").get<std::int32_t>();
-        entry.name = Trim(row.at("name").get<std::string>());
+        entry.name = RowName(row);
+        entry.alias = Trim(row.at("name").get<std::string>());
         if (has_rarity) entry.rarity = row.at("rarity").get<std::int32_t>();
         if (entry.id == 0 || entry.name.empty()) continue;
         entries.push_back(std::move(entry));
@@ -496,7 +509,7 @@ const CatalogEntry* FindCatalog(const std::vector<CatalogEntry>& catalog, int32_
 
 bool FilterHit(const CatalogEntry& entry, const char* filter) {
     if (filter == nullptr || filter[0] == '\0') return true;
-    if (entry.name.find(filter) != std::string::npos) return true;
+    if (entry.name.find(filter) != std::string::npos || entry.alias.find(filter) != std::string::npos) return true;
     if (entry.mount_tag == 2 && std::string(filter).find(Tr("trial.text-048", "Flying")) != std::string::npos) return true;
     if (entry.mount_tag == 1 && std::string(filter).find(Tr("trial.text-049", "Rideable")) != std::string::npos) return true;
     return std::to_string(entry.id).find(filter) != std::string::npos;
@@ -4174,7 +4187,7 @@ void EnsureCatalog(Plugin& plugin) {
         entry.id = row.at("id").get<std::int32_t>();
         entry.kibo_id = row.at("kiboId").get<std::int32_t>();
         entry.is_normal = row.at("isNormal").get<std::int32_t>();
-        entry.name = row.at("name").get<std::string>();
+        entry.name = RowName(row);
         if (entry.id > 0) plugin.skin_catalog.push_back(std::move(entry));
     }
     plugin.talent_catalog.clear();
@@ -4182,7 +4195,7 @@ void EnsureCatalog(Plugin& plugin) {
         TalentEntry entry{};
         entry.id = row.at("id").get<std::int32_t>();
         entry.lv = row.at("lv").get<std::int32_t>();
-        entry.name = row.at("name").get<std::string>();
+        entry.name = RowName(row);
         if (entry.id > 0) plugin.talent_catalog.push_back(std::move(entry));
     }
     SyncPicker(plugin, plugin.ui_state);
@@ -4196,7 +4209,7 @@ void SyncPicker(Plugin& plugin, UiState& form) {
         const auto id = std::strtol(form.species, &end, 10);
         if (*end == '\0' && id > 0) form.species_id = id;
         else for (const auto& entry : plugin.pet_catalog) {
-            if (entry.name != form.species) continue;
+            if (entry.name != form.species && entry.alias != form.species) continue;
             form.species_id = entry.id;
             break;
         }
@@ -4210,7 +4223,7 @@ void SyncPicker(Plugin& plugin, UiState& form) {
         const auto id = std::strtol(form.feature, &end, 10);
         if (*end == '\0' && id > 0) form.feature_id = id;
         else for (const auto& entry : plugin.feature_catalog) {
-            if (entry.name != form.feature) continue;
+            if (entry.name != form.feature && entry.alias != form.feature) continue;
             form.feature_id = entry.id;
             break;
         }

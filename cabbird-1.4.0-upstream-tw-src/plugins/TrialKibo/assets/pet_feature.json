@@ -1,30 +1,37 @@
 [
   {
     "id": 1,
-    "name": "强壮"
+    "name": "强壮",
+    "name_tw": "強壯"
   },
   {
     "id": 2,
-    "name": "独行"
+    "name": "独行",
+    "name_tw": "獨行"
   },
   {
     "id": 3,
-    "name": "充满活力"
+    "name": "充满活力",
+    "name_tw": "充滿活力"
   },
   {
     "id": 4,
-    "name": "坚硬"
+    "name": "坚硬",
+    "name_tw": "堅硬"
   },
   {
     "id": 5,
-    "name": "猎手"
+    "name": "猎手",
+    "name_tw": "獵手"
   },
   {
     "id": 6,
-    "name": "飞行"
+    "name": "飞行",
+    "name_tw": "飛行"
   },
   {
     "id": 7,
-    "name": "迅捷"
+    "name": "迅捷",
+    "name_tw": "迅捷"
   }
 ]

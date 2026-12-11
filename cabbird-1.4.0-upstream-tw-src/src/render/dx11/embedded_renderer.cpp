@@ -467,15 +467,17 @@ Microsoft::WRL::ComPtr<IDXGISwapChain> RetireSwapChain(EmbeddedState& state) noe
 }
 
 // A chain that replaced a borrowed one can be allocated at the same address.
-bool BorrowedSourceChanged(const EmbeddedState& state) {
+// `device` is the one the chain belongs to now.
+bool BorrowedSourceChanged(const EmbeddedState& state, ID3D11Device* const device) {
     if (state.source_swap_chain_owned || state.source_swap_chain == nullptr) return false;
     DXGI_SWAP_CHAIN_DESC description{};
     if (FAILED(state.source_swap_chain->GetDesc(&description)) ||
         description.OutputWindow != state.window) return true;
+    if (device == nullptr || state.d3d11_device == nullptr) return true;
+    if (device == state.d3d11_device) return false;
     Microsoft::WRL::ComPtr<IUnknown> current;
     Microsoft::WRL::ComPtr<IUnknown> selected;
-    return state.d3d11_device == nullptr ||
-        FAILED(state.source_swap_chain->GetDevice(IID_PPV_ARGS(&current))) ||
+    return FAILED(device->QueryInterface(IID_PPV_ARGS(&current))) ||
         FAILED(state.d3d11_device->QueryInterface(IID_PPV_ARGS(&selected))) ||
         current != selected;
 }
@@ -702,11 +704,12 @@ bool ReleaseGraphics(
 
 void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
     auto* state = g_state.load(std::memory_order_acquire);
-    if (state == nullptr || (flags & DXGI_PRESENT_TEST) != 0) return;
+    if (state == nullptr || swap_chain == nullptr || (flags & DXGI_PRESENT_TEST) != 0) return;
+    // Like retired_source below, released after every lock.
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
     if (g_bridge_vtable.load(std::memory_order_acquire) != nullptr) {
         // OptiScaler presents its D3D12 output too, possibly from its own thread.
         // It can never be drawn on, so it must not compete for the render lock.
-        Microsoft::WRL::ComPtr<ID3D11Device> device;
         if (FAILED(swap_chain->GetDevice(IID_PPV_ARGS(&device)))) return;
     }
     const bool sampled = state->performance.SampleRender();
@@ -757,7 +760,7 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
             if (!ReleaseGraphics(*state, RendererLifecycle::Cold)) return;
             prepared_target = &target;
         }
-    } else if (lifecycle == RendererLifecycle::Ready && BorrowedSourceChanged(*state)) {
+    } else if (lifecycle == RendererLifecycle::Ready && BorrowedSourceChanged(*state, device.Get())) {
         if (!ReleaseGraphics(*state, RendererLifecycle::Cold)) return;
     }
     if (state->renderer.load() != RendererLifecycle::Ready) {
@@ -857,6 +860,32 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
 
     PerformanceTimer ui_timer(
         state->performance, EmbeddedPerformanceStage::RenderUi, sampled);
+    const bool skip_imgui_frame = !probing && cabbird::HostUiAllHidden() &&
+        !state->plugins->HasHiddenRenderWork();
+    const bool imgui_frames_skipped =
+        state->imgui_frames_skipped.exchange(skip_imgui_frame, std::memory_order_acq_rel);
+    if (skip_imgui_frame) {
+        if (state->menu_cursor_active) UpdateMenuCursor(*state, false);
+        auto phase_started = sampled ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
+        const bool input_frame_published = PublishEmbeddedInputFrame(*state);
+        if (sampled) {
+            const auto phase_completed = std::chrono::steady_clock::now();
+            state->performance.Record(
+                EmbeddedPerformanceStage::RenderInput,
+                phase_completed - phase_started);
+            phase_started = phase_completed;
+        }
+        if (input_frame_published) PublishEmbeddedUiCapture(*state);
+        if (sampled) {
+            state->performance.Record(
+                EmbeddedPerformanceStage::RenderCapture,
+                std::chrono::steady_clock::now() - phase_started);
+        }
+        plugin_frame_lock.unlock();
+        NotifyRenderThread(*state, capture_generation);
+        ui_timer.Stop();
+    } else {
     {
         const auto prepare_started = sampled ? std::chrono::steady_clock::now()
                                              : std::chrono::steady_clock::time_point{};
@@ -881,6 +910,13 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
     const auto frame_begin_started = sampled ? std::chrono::steady_clock::now()
                                              : std::chrono::steady_clock::time_point{};
     UpdateMenuCursor(*state, cabbird::HostUiMenusCaptureMouse());
+    if (imgui_frames_skipped) {
+        // Releases were not delivered while hidden.
+        ImGuiIO& io = ImGui::GetIO();
+        io.ClearEventsQueue();
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+    }
     ImGui_ImplWin32_NewFrame();
     FeedPolledInput(*state);
     ImGui::NewFrame();
@@ -963,6 +999,7 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
             std::chrono::steady_clock::now() - finalize_started);
     }
     ui_timer.Stop();
+    }
 
     PerformanceTimer command_timer(
         state->performance, EmbeddedPerformanceStage::RenderCommands, sampled);
@@ -970,7 +1007,7 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
         static_cast<void>(ReleaseGraphics(*state, RendererLifecycle::DeviceLost));
         return;
     }
-    ImDrawData* const draw_data = ImGui::GetDrawData();
+    ImDrawData* const draw_data = skip_imgui_frame ? nullptr : ImGui::GetDrawData();
     // Even an empty UI frame needs a usable target before it can keep this
     // chain selected; a failed GetBuffer must not renew its ownership timeout.
     if (!CreateD3D11RenderTarget(*state) || state->d3d11_render_target.Get() == nullptr) {
@@ -979,12 +1016,12 @@ void RenderEmbedded(IDXGISwapChain* swap_chain, UINT flags) {
         ReportEmbeddedGate(*state, "could not acquire the current D3D11 back buffer");
         return;
     }
-    if (HasOverlayDrawCommands(draw_data)) {
+    if (draw_data != nullptr && HasOverlayDrawCommands(draw_data)) {
         cabbird::glass::RenderDrawData(state->d3d11_context, draw_data,
             state->d3d11_render_target.Get());
     }
     ReleaseD3D11RenderTarget(*state);
-    state->completed_ui_frame = true;
+    state->completed_ui_frame = !skip_imgui_frame;
     state->last_source_present = std::chrono::steady_clock::now();
     command_timer.Stop();
     // Lifecycle mutations are submitted only after the render mutex and the
