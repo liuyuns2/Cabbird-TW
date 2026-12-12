@@ -21,11 +21,14 @@ class MuteWindow final {
 public:
     static void Open(std::chrono::milliseconds length) noexcept { until_.store(Now() + length.count()); }
     static void Close() noexcept { until_.store(0); }
+    // A claim was sent: the windows of its reply stay closed for a while.
+    static void Claim() noexcept { Open(kClaim); }
     // Runs out by itself, so a plugin that stops ticking never leaves the windows muted.
     static bool Active() noexcept { return Now() < until_.load(); }
     static void Count() noexcept { blocked_.fetch_add(1); }
     static std::uint64_t Blocked() noexcept { return blocked_.load(); }
 private:
+    static constexpr std::chrono::seconds kClaim{6};  // the reply, and the drops flying out of a harvested crop
     static std::int64_t Now() noexcept {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -61,10 +64,16 @@ public:
         active_.store(this, std::memory_order_release);
         const auto status = service_->create(service_->user, &request, &info_);
         if (!sdk::Succeeded(status)) {
-            if (!info_.handle.id) active_.store(nullptr, std::memory_order_release);
+            // Only a failed cleanup can leave the hook in place: its handle is kept for Stop().
+            // Any other failure leaves nothing behind, and the next Install() starts over.
+            if (status.code != CABBIRD_STATUS_V1_FAILED || !info_.handle.id) {
+                info_ = {sizeof(info_)};
+                active_.store(nullptr, std::memory_order_release);
+            }
             throw std::runtime_error(std::string("Cannot hook ") + Spec::kMethod);
         }
     }
+    bool Live() const noexcept { return info_.handle.id != 0; }
     bool Stop() noexcept {
         if (!info_.handle.id) return true;
         try {
@@ -84,7 +93,9 @@ private:
     static void CABBIRD_CALL Detour(Args... args, const CabbirdMethodInfoV1* method) noexcept {
         try {
             auto* owner = active_.load(std::memory_order_acquire);
-            const auto original = reinterpret_cast<Original>(passthrough_);
+            // The host writes it from another thread when it installs the hook.
+            const auto original = reinterpret_cast<Original>(
+                std::atomic_ref<std::uintptr_t>(passthrough_).load(std::memory_order_acquire));
             if (!owner) { if (original) original(args..., method); return; }
             CabbirdGenerationHandleV1 lease{};
             if (!sdk::Succeeded(owner->service_->begin_callback(owner->service_->user, owner->info_.handle, &lease))) {
@@ -105,7 +116,7 @@ private:
         } catch (...) {}
     }
     inline static std::atomic<StaticMute*> active_{};
-    inline static std::uintptr_t passthrough_{};
+    alignas(std::atomic_ref<std::uintptr_t>::required_alignment) inline static std::uintptr_t passthrough_{};
     const CabbirdUnityMethodHookServiceV1* service_{};
     CabbirdUnityMethodHookInfoV1 info_{sizeof(info_)};
     const CabbirdMethodInfoV1* method_{};
@@ -134,9 +145,8 @@ struct PlainWindow {
 class RewardMute final {
 public:
     void Bind(const CabbirdUnityMethodHookServiceV1* service) noexcept { service_ = service; }
-    // Call it in the game callback that sent the claim: the reply only comes in a later frame.
-    void Arm(native::Runtime& r) {
-        MuteWindow::Open(kLength);
+    // Call it in the game callback, before any claim is sent. MuteWindow::Claim() opens the window.
+    void Install(native::Runtime& r) {
         // One missing method does not keep the others from being muted.
         std::exception_ptr failure;
         const auto install = [&](auto& mute) {
@@ -147,13 +157,13 @@ public:
         install(plain_);
         if (failure) std::rethrow_exception(failure);
     }
+    bool Live() const noexcept { return reap_.Live() || typed_.Live() || plain_.Live(); }
     bool Stop() noexcept {
         MuteWindow::Close();
         const bool reap = reap_.Stop(), typed = typed_.Stop(), plain = plain_.Stop();
         return reap && typed && plain;
     }
 private:
-    static constexpr std::chrono::seconds kLength{6};  // the reply, and the drops flying out of a harvested crop
     const CabbirdUnityMethodHookServiceV1* service_{};
     StaticMute<ReapWindow, std::uint32_t, std::uint32_t, CabbirdIl2CppObjectV1*, std::int32_t> reap_;
     StaticMute<TypedWindow, std::int32_t, CabbirdIl2CppObjectV1*, std::int32_t, CabbirdIl2CppObjectV1*, bool> typed_;
