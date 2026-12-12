@@ -1,0 +1,223 @@
+diff --git a/docs/user-guide/built-in-plugins.md b/docs/user-guide/built-in-plugins.md
+index c61e1e5..4b4ff8a 100644
+--- a/docs/user-guide/built-in-plugins.md
++++ b/docs/user-guide/built-in-plugins.md
+@@ -526,6 +526,7 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一
+ 勾选“领奖时不弹窗”后，插件领取后的 6 秒内不弹出家园奖励窗口，奖励照常入包；采集建筑改为逐栋领取，货币快满上限的留给手动领取。石磨与工坊的领取不受此开关影响；客户端缺少逐栋领取所需的方法时，改回一次全部领取，弹窗同样不显示。
+ 石磨页读取石磨自己的配方，同品质作物做出同品质产物；可按每种作物的目标份数或黑白名单逐单下单，
+ 设置每种作物保留数量，整台石磨做完后一次领取，并列出背包中的家园物品及其 ID。
++孵蛋时缺少孵化用星结卡的蛋会跳过，并在开始按钮旁显示跳过的数量；孵蛋继续运行并领取孵出的奇波，补卡后下次检查自动放入。
+ 石磨与工坊页可勾选“重新上线后继续正在运行的任务”（默认开启）：关游戏时仍在运行的任务连同剩余目标一起保存，
+ 下次上线自动接续，已下的订单不会重复；重新登录期间家园尚未加载时等待而不是停止。
+ 世界工具提供钓鱼、时间天气、战斗镜头、伤害数字、游戏界面、星脉恢复、迷雾、轮廓与常用界面入口。
+diff --git a/plugins/HomeAutomation/locales/zh-CN.json b/plugins/HomeAutomation/locales/zh-CN.json
+index 6d78eb5..bb0bed3 100644
+--- a/plugins/HomeAutomation/locales/zh-CN.json
++++ b/plugins/HomeAutomation/locales/zh-CN.json
+@@ -130,6 +130,7 @@
+     "workshop.status.error": "错误：{0}",
+     "workshop.hatch.running": "运行中，已放入 {0} 个蛋",
+     "workshop.hatch.no_stake": "家园里没有孵化桩",
++    "workshop.hatch.card_skipped": "{0} 个蛋因星结卡不足跳过",
+     "workshop.hatch.stake": "孵化桩队列 {0}/{1}，已孵出 {2} 个",
+     "workshop.hatch.collect": "领取孵出的奇波",
+     "workshop.cook.running": "运行中，已下单 {0} 份菜",
+diff --git a/plugins/HomeAutomation/locales/zh-TW.json b/plugins/HomeAutomation/locales/zh-TW.json
+index 1388f6c..8d958f2 100644
+--- a/plugins/HomeAutomation/locales/zh-TW.json
++++ b/plugins/HomeAutomation/locales/zh-TW.json
+@@ -130,6 +130,7 @@
+     "workshop.status.error": "錯誤：{0}",
+     "workshop.hatch.running": "執行中，已放入 {0} 顆蛋",
+     "workshop.hatch.no_stake": "家園裡沒有孵化樁",
++    "workshop.hatch.card_skipped": "{0} 顆蛋因星結卡不足跳過",
+     "workshop.hatch.stake": "孵化樁佇列 {0}/{1}，已孵出 {2} 隻",
+     "workshop.hatch.collect": "領取孵出的奇波",
+     "workshop.cook.running": "執行中，已下單 {0} 份菜",
+diff --git a/plugins/HomeAutomation/workshop_native.hpp b/plugins/HomeAutomation/workshop_native.hpp
+index 60ded65..5945273 100644
+--- a/plugins/HomeAutomation/workshop_native.hpp
++++ b/plugins/HomeAutomation/workshop_native.hpp
+@@ -171,8 +171,13 @@ public:
+         return result;
+     }
+ 
+-    // kinds: egg kinds to hatch, in priority order. Returns the eggs queued and hatches collected.
+-    std::pair<int, int> Tick(Runtime& r, const std::vector<int>& kinds, bool collect, double confirmWait) {
++    struct TickResult {
++        int sent{}, collected{};
++        int skipped{};      // wanted eggs whose catch card the bag lacks
++        int missingCard{};  // one such card, 0 for none
++    };
++    // kinds: egg kinds to hatch, in priority order.
++    TickResult Tick(Runtime& r, const std::vector<int>& kinds, bool collect, double confirmWait) {
+         auto* module = Products(r, Store(r));
+         const auto now = ServerNow(r);
+         const auto stakes = Find(r);
+@@ -192,31 +197,52 @@ public:
+                     ++collected;
+                 }
+         }
++        // No stake: the home is not loaded yet, so the bag is not read for cards either.
++        if (kinds.empty() || stakes.empty()) return {sent, collected};
++        auto eggs = Eggs(r);
++        // Hatching uses the egg's catch card. With none left the game refuses the egg with a message, and
++        // every following egg would show it again, so eggs whose card is used up are skipped. The bag is
++        // read again every check, so they go out once the player adds cards.
++        auto* bag = Bag(r);
++        std::map<int, int> cards;
++        const auto stocked = [&](int card) {
++            if (card == 0) return true;
++            const auto [it, added] = cards.try_emplace(card);
++            if (added) it->second = Have(r, bag, card);
++            return it->second > 0;
++        };
++        const auto wanted = [&](const Egg& egg) {
++            return egg.free && !refused_.contains(egg.guid) && std::find(kinds.begin(), kinds.end(), egg.kind) != kinds.end();
++        };
++        TickResult result{sent, collected};
++        for (const auto& egg : eggs) {
++            if (!wanted(egg) || stocked(egg.card)) continue;
++            ++result.skipped;
++            if (!result.missingCard) result.missingCard = egg.card;
++        }
+         // One egg at a time, sent once the last one shows on its stake (in the egg list or the stake queue;
+         // the egg list syncs first). An egg still not on the stake after confirmWait was refused.
+-        auto eggs = Eggs(r);
+         if (pending_) {
+             const auto stake = std::find_if(stakes.begin(), stakes.end(), [&](const Building& b) { return b.guid == pending_->stake; });
+             const bool queued = (stake != stakes.end() && static_cast<int>(QueueItems(r, stake->data).size()) > pending_->queued) ||
+                 std::any_of(eggs.begin(), eggs.end(), [&](const Egg& e) { return e.guid == pending_->egg && e.stake == pending_->stake; });
+             if (queued) pending_.reset();
+-            else if (Seconds(pending_->sent) < confirmWait) return {sent, collected};
++            else if (Seconds(pending_->sent) < confirmWait) return result;
+             else {
+                 refused_.insert(pending_->egg);
+                 pending_.reset();
+             }
+         }
+-        if (kinds.empty()) return {sent, collected};
+         const Egg* chosen{};
+         for (const auto kind : kinds) {
+             for (const auto& egg : eggs)
+-                if (egg.kind == kind && egg.free && !refused_.contains(egg.guid)) {
++                if (egg.kind == kind && wanted(egg) && stocked(egg.card)) {
+                     chosen = &egg;
+                     break;
+                 }
+             if (chosen) break;
+         }
+-        if (!chosen) return {sent, collected};
++        if (!chosen) return result;
+         for (const auto& stake : stakes) {
+             // Eggs already given to the stake hold a place even before its queue shows them.
+             const auto queued = static_cast<int>(QueueItems(r, stake.data).size());
+@@ -231,10 +257,10 @@ public:
+             r.Invoke(r.Method("Azur.Gameplay.PlayerModule.PetManager", "ReqHatchPetEgg", "System.Void",
+                 {"System.UInt32", "System.UInt32", "Azur.Gameplay.Core.Net.OnNetMsgCallback"}), manager, {&building, &guid, nullptr});
+             pending_ = Pending{guid, stake.guid, queued, Clock::now()};
+-            ++sent;
++            ++result.sent;
+             break;
+         }
+-        return {sent, collected};
++        return result;
+     }
+     [[nodiscard]] bool Refused() const noexcept { return !refused_.empty(); }
+ 
+@@ -244,6 +270,7 @@ private:
+         int kind{};
+         bool free{};
+         std::uint32_t stake{};  // the hatch stake holding it, 0 for none
++        int card{};             // the catch card item it hatches with: its own, else the default, 0 for none
+     };
+     struct Pending {
+         std::uint32_t egg{}, stake{};
+@@ -278,16 +305,18 @@ private:
+         auto* store = Call(r, data, "get_petData", "Lens.Gameplay.UI.PetStore");
+         native::Require(store != nullptr, "Kibo store is not active");
+         const auto normal = r.Enum("Protocal.Cs.PetEggHatchState", "PehsNormal");
++        const auto fallback = r.Value<std::uint32_t>(Call(r, store, "GetDefaultCatchCardId", "System.UInt32"));
+         std::vector<Egg> result;
+         for (auto* egg : r.Items(Call(r, store, "GetAllEgg",
+                  "System.Collections.Generic.Dictionary<System.UInt32,Lens.Gameplay.UI.PetEggData>"), 100000)) {
+             if (!egg) continue;
+             const auto stake = r.Read<std::uint32_t>(egg, "hatchBuildGuid", "System.UInt32");
++            const auto card = r.Read<std::uint32_t>(egg, "cardId", "System.UInt32");
+             result.push_back({r.Read<std::uint32_t>(egg, "guid", "System.UInt32"),
+                               static_cast<int>(r.Read<std::uint32_t>(egg, "configId", "System.UInt32")),
+                               r.Read<std::int32_t>(egg, "hatchState", "@enum32") == normal &&
+                                   !r.Read<bool>(egg, "lockState", "System.Boolean") && stake == 0,
+-                              stake});
++                              stake, static_cast<int>(card ? card : fallback)});
+         }
+         return result;
+     }
+diff --git a/plugins/HomeAutomation/workshop_panel.hpp b/plugins/HomeAutomation/workshop_panel.hpp
+index 872934f..e51f632 100644
+--- a/plugins/HomeAutomation/workshop_panel.hpp
++++ b/plugins/HomeAutomation/workshop_panel.hpp
+@@ -117,6 +117,7 @@ class Panel final {
+         std::vector<Site> benches;
+         std::map<int, int> cookLeft, goodsLeft;
+         std::uint64_t hatched{}, cooked{}, crafted{}, collected{};
++        int cardSkipped{};  // wanted eggs skipped for lack of catch cards at the last check
+         std::string error;
+         std::deque<std::string> log;
+         std::uint64_t version{};
+@@ -313,11 +314,11 @@ private:
+     std::string F(std::string_view key, std::string_view english, std::initializer_list<std::string_view> arguments) const {
+         return text_->Format(key, english, std::span<const std::string_view>(arguments.begin(), arguments.size()));
+     }
+-    void Log(std::string_view message) const noexcept {
++    void Log(std::string_view message, CabbirdCoreLogLevelV1 level = CABBIRD_CORE_LOG_LEVEL_V1_WARNING) const noexcept {
+         if (!core_ || !core_->log) return;
+         try {
+             const auto line = "HomeAutomation: " + std::string(message);
+-            core_->log(core_->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, StringView(line));
++            core_->log(core_->user, level, StringView(line));
+         } catch (...) {}
+     }
+     static std::string Label(int id, const std::string& name) { return name.empty() ? std::to_string(id) : name; }
+@@ -414,12 +415,21 @@ private:
+     }
+ 
+     void TickHatch(Runtime& r) {
+-        const auto [sent, collected] = hatchery_.Tick(r, hatchRun_.eggKinds, settingsSeen_.hatchCollect != 0, settingsSeen_.confirmWait);
++        const auto [sent, collected, skipped, missingCard] =
++            hatchery_.Tick(r, hatchRun_.eggKinds, settingsSeen_.hatchCollect != 0, settingsSeen_.confirmWait);
+         local_.hatched += static_cast<std::uint64_t>(sent);
+         local_.collected += static_cast<std::uint64_t>(collected);
+         if (sent > 0) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {std::to_string(sent)}));
+         if (collected > 0) Note(F("workshop.log.hatch_collected", "Collected {0} hatches", {std::to_string(collected)}));
++        // Eggs without cards are skipped and the run goes on collecting; they go out once cards are added.
++        // Counted only with the home loaded, and logged once each time skipping starts, not every check.
+         if (!local_.stakes.empty()) {
++            if (skipped > 0 && local_.cardSkipped == 0) {
++                Note(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards", {std::to_string(skipped)}));
++                Log("skipping " + std::to_string(skipped) + " eggs: no catch card " + std::to_string(missingCard) + " left",
++                    CABBIRD_CORE_LOG_LEVEL_V1_INFO);
++            }
++            local_.cardSkipped = skipped;
+             hatchSite_ = {true, false};
+         } else if (!WaitForHome(hatchSite_)) {
+             hatching_ = false;
+@@ -543,6 +553,7 @@ private:
+             SetOwner(command);
+             hatchRun_ = command.settings;
+             hatchery_.Reset();
++            local_.cardSkipped = 0;
+             nextTick_ = {};
+             hatching_ = true;
+             hatchSite_ = {command.resumed, false};
+@@ -725,6 +736,10 @@ private:
+         if (running) {
+             SameLine();
+             Text(F("workshop.hatch.running", "Running, {0} eggs queued", {std::to_string(shown_.hatched)}));
++            if (shown_.cardSkipped > 0) {
++                SameLine();
++                Text(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards", {std::to_string(shown_.cardSkipped)}));
++            }
+         }
+         if (shown_.stakes.empty()) Text(T("workshop.hatch.no_stake", "No hatch stake in the home"));
+         for (const auto& stake : shown_.stakes)

@@ -1,0 +1,106 @@
+diff --git a/plugins/AutoShop/plugin.cpp b/plugins/AutoShop/plugin.cpp
+index 613f73a..55bf168 100644
+--- a/plugins/AutoShop/plugin.cpp
++++ b/plugins/AutoShop/plugin.cpp
+@@ -35,6 +35,7 @@ constexpr std::int32_t kNpcShopType = 2;   // TDShopGroup.shopType of NPC shops
+ constexpr auto kReplyTimeout = std::chrono::seconds(6);
+ constexpr auto kTick = std::chrono::milliseconds(200);
+ constexpr auto kBalanceRefresh = std::chrono::seconds(1);
++constexpr auto kErrorBackoff = std::chrono::seconds(5);   // after a failed game update
+ constexpr auto kDrawnRecently = std::chrono::seconds(2);  // window counts as visible
+ constexpr std::size_t kMaxSelected = 2000;
+ constexpr std::size_t kMaxTableRows = 100000;
+@@ -67,6 +68,7 @@ struct Job final { std::int32_t shop{}, goods{}, price{}, currency{}, limit{}; T
+ // Game-thread run state.
+ struct Run final {
+     std::deque<Job> jobs;
++    std::uint32_t player{};  // the character the run was started for
+     std::set<std::int32_t> listed;
+     enum class Wait { None, List, Purchase } wait{Wait::None};
+     double stock_before{};
+@@ -283,7 +285,25 @@ void Finish(Context& c, std::string_view reason) {
+         std::to_string(counters.skipped) + " unprocessed " + std::to_string(counters.pending) + " in " + Ms(Clock::now() - began));
+ }
+ 
+-void BeginRun(Context& c) {
++void Fail(Context& c, std::string_view detail) {
++    Diagnostic(c, detail);
++    c.next_balance = Clock::now() + kErrorBackoff;
++    Finish(c, "error");
++    std::scoped_lock lock(c.mutex);
++    c.balances = {};
++}
++
++// The character in the world; 0 while loading or logged out.
++std::uint32_t Player(native::Runtime& r) {
++    if (r.Value<bool>(r.Invoke(r.Method("Azur.Gameplay.Flows.GameFlow", "get_inLoading", "System.Boolean", {}, true)))) return 0;
++    auto* manager = r.Invoke(r.Method("Lens.Gameplay.Modules.Azur.AzurWorld", "get_playerMgr",
++        "Azur.Gameplay.PlayerModule.PlayerManager", {}, true));
++    return manager ? r.Value<std::uint32_t>(r.Invoke(r.Method(r.Api().v1.il2cpp_object_get_class(manager),
++        "get_myPlayerId", "System.UInt32"), manager)) : 0;
++}
++
++void BeginRun(Context& c, std::uint32_t player) {
++    if (!player) { Log(c, "not started: no character in the world"); return; }
+     std::vector<Job> jobs;
+     {
+         std::scoped_lock lock(c.mutex);
+@@ -296,6 +316,7 @@ void BeginRun(Context& c) {
+         c.buying = !jobs.empty();
+     }
+     c.run = {};
++    c.run.player = player;
+     c.run.jobs.assign(jobs.begin(), jobs.end());
+     if (!jobs.empty()) c.run.began_at = Clock::now();
+     std::uint32_t keep_home{}, keep_uni{};
+@@ -405,10 +426,15 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api)
+             c.start_deferred_logged = true;
+         } else {
+             c.start_deferred_logged = false;
+-            if (c.start.exchange(false)) BeginRun(c);
++            if (c.start.exchange(false)) BeginRun(c, Player(runtime));
+         }
+         bool buying;
+         { std::scoped_lock lock(c.mutex); buying = c.buying; }
++        // A run never outlives the session it was started in.
++        if (buying && Player(runtime) != c.run.player) {
++            Finish(c, "the character left the world");
++            return Ok();
++        }
+         const bool refresh = now >= c.next_balance && (buying || Visible(c, now));
+         if (!buying && !refresh) return Ok();
+         if (refresh) c.next_balance = now + kBalanceRefresh;  // before Lua access, which throws outside the game
+@@ -422,12 +448,10 @@ CabbirdStatusV1 CABBIRD_CALL GameTick(void* raw, const CabbirdIl2CppApiV2* api)
+         if (buying) Step(c, store, now);
+         return Ok();
+     } catch (const std::exception& error) {
+-        Diagnostic(c, error.what());
+-        Finish(c, "error");
++        Fail(c, error.what());
+         return Status(CABBIRD_STATUS_V1_FAILED);
+     } catch (...) {
+-        Diagnostic(c, "Game update failed");
+-        Finish(c, "error");
++        Fail(c, "Game update failed");
+         return Status(CABBIRD_STATUS_V1_FAILED);
+     }
+ }
+@@ -443,7 +467,8 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
+         { std::scoped_lock lock(c.mutex); idle = !c.buying; }
+         const bool balance_due = now >= c.next_balance && Visible(c, now);
+         if (idle && !c.start.load() && !c.stop.load() && !c.scan.load() && !balance_due) return;
+-        static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, GameTick, &c));
++        // Without the game there is nothing to wait for: a run must not pick itself up later.
++        if (!Succeeded(c.il2cpp->with_runtime_v2(c.il2cpp->user, GameTick, &c))) { c.start.store(false); Finish(c, "game unavailable"); }
+     } catch (...) {}
+ }
+ 
+@@ -584,6 +609,8 @@ CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
+         spec.minimum_width = 100; spec.minimum_height = 100;
+         spec.maximum_width = 8192; spec.maximum_height = 8192; spec.default_open = 1;
+         const auto status = c.windows->register_window(c.windows->user, &spec, &c.window);
++        // A reloaded plugin does not know what it sent just before: the first run waits one reply timeout.
++        c.settle_until = Clock::now() + kReplyTimeout;
+         if (Succeeded(status)) c.running.store(true);
+         return status;
+     } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }

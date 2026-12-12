@@ -1,0 +1,72 @@
+diff --git a/plugins/RouteCapture/native_route.hpp b/plugins/RouteCapture/native_route.hpp
+index fb62c12..3b08bf1 100644
+--- a/plugins/RouteCapture/native_route.hpp
++++ b/plugins/RouteCapture/native_route.hpp
+@@ -61,6 +61,8 @@ class Engine final {
+         int tries{}, kills{};                  // teleports to the current stop; kills this round
+         int settle{};                          // seconds the current stop is given to load
+         std::map<std::string, int> killed;     // kills this round by kibo name
++        Vec3 anchor{};                         // where the player landed at the current stop
++        std::set<std::uint64_t> engaged;       // BossKibo: what this stop has gone after; followed wherever it moves
+     };
+ public:
+     void Bind(const cabbird::sdk::Localizer& text) noexcept { text_ = &text; upkeep_.Bind(text); }
+@@ -404,7 +406,7 @@ private:
+                       F("log.spot_progress_last_skip","Skipped stop {0}/{1}, the last one; {2} listed kibo killed this round",{done,total,kills})));
+         }
+         if(round.reached)fresh_=false;
+-        ++round.index;round.phase=Round::Travel;round.tries=0;round.retry_at={};round.reached=false;return "busy";
++        ++round.index;round.phase=Round::Travel;round.tries=0;round.retry_at={};round.reached=false;round.engaged.clear();return "busy";
+     }
+     void CountKill(const std::string& name){
+         ++kill_total_;const auto species=++kill_names_[name];
+@@ -825,7 +827,7 @@ private:
+                 }
+                 ++round.tries;round.retry_at={};return Travel(stop,now,s.tpDelay);
+             }
+-            round.reached=true;round.tries=0;
++            round.reached=true;round.tries=0;round.anchor=origin_;
+             Note(F("log.spot_arrived","Arrived at stop {0}/{1}; waiting for kibo to load",{number,std::to_string(round.stops.size())}));
+             if(round_started_==Clock::time_point{})round_started_=now;
+             // Kibo load after landing: only a scan begun after the landing time may kill or capture them.
+@@ -840,17 +842,29 @@ private:
+         if(!landed&&now>=round.landed)next_scan_={};
+         if(!kill_queue_.empty()){auto row=kill_queue_.front();kill_queue_.pop_front();return StartKill(row,s,now);}
+         unsigned queued{};
++        // BossKibo counts from the stop: counting from the player, each kill it teleports to would bring
++        // the next kibo of the chain within reach and lead the patrol ever further away.
++        const auto within=[&](const Row& row){
++            const double reach=Reach(row,s,radius);
++            if constexpr(route_capture::kBossKibo){
++                if(Squared(row.position,round.anchor)<=reach*reach)return true;
++                // A special in card range takes no teleport; nor does what was already gone after get lost.
++                if(!round.engaged.contains(row.uuid)&&!(row.specialType&&row.distance<=radius))return false;
++            }
++            return row.distance<=reach;
++        };
+         for(auto& row:rows_){
+-            if(row.distance>Reach(row,s,radius)||Blocked(row,s))continue;
++            if(!within(row)||Blocked(row,s))continue;
+             if(!row.specialType&&!landed)continue;
+             if(Spared(row)){if(RecordOnly(row,s)){Record(row);visited_.insert(row.uuid);continue;}}
+             else if(row.hostile&&KillListed(row,s)){
+-                if(!std::any_of(kill_queue_.begin(),kill_queue_.end(),[&](const Row& prior){return prior.uuid==row.uuid;})&&queued<8){kill_queue_.push_back(row);++queued;round.activity=true;}
++                if(!std::any_of(kill_queue_.begin(),kill_queue_.end(),[&](const Row& prior){return prior.uuid==row.uuid;})&&queued<8){kill_queue_.push_back(row);round.engaged.insert(row.uuid);++queued;round.activity=true;}
+                 if(!s.groupKill)break;continue;
+             }else if(mode_==6||!CaptureListed(row,s))continue;
+             if(row.petId<=0&&!row.specialType)continue;  // beasts: enemies with no kibo species
+             if(std::any_of(flights_.begin(),flights_.end(),[&](const Flight& flight){return flight.row.uuid==row.uuid;}))continue;
+             if(now<round.next_submit||flights_.size()>=8||(!s.spotBatch&&!flights_.empty()))continue;
++            round.engaged.insert(row.uuid);
+             if constexpr(route_capture::kBossKibo){
+                 if(row.distance>radius){
+                     // A boss or special out of reach: followed for as many teleports as a route stop gets.
+@@ -875,7 +889,7 @@ private:
+         }
+         // A scan begun after landing shows what this stop holds: leave once its targets are
+         // handled, or at once when only unlisted kibo have loaded.
+-        if(landed&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){return row.distance<=Reach(row,s,radius)&&SpotTarget(row,s);})){
++        if(landed&&std::none_of(rows_.begin(),rows_.end(),[&](const Row& row){return within(row)&&SpotTarget(row,s);})){
+             if(round.activity){empty_stops_[key]=0;return NextStop(round);}
+             const auto nearby=NearbyNames(radius);
+             if(!nearby.empty()){

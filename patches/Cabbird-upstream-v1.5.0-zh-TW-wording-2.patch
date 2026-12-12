@@ -1,0 +1,51 @@
+diff --git a/plugins/ExplorationTools/locales/zh-TW.json b/plugins/ExplorationTools/locales/zh-TW.json
+index 17915bd..73d5973 100644
+--- a/plugins/ExplorationTools/locales/zh-TW.json
++++ b/plugins/ExplorationTools/locales/zh-TW.json
+@@ -13,14 +13,14 @@
+     "runtime.1": "小遊戲頁面介面尚未就緒",
+     "runtime.2": "小遊戲頁面尚未就緒",
+     "runtime.3": "小遊戲退出選項尚未就緒",
+-    "runtime.4": "小遊戲退出回調尚未就緒",
++    "runtime.4": "小遊戲退出回呼尚未就緒",
+     "runtime.5": "小遊戲主頁面尚未就緒",
+-    "runtime.6": "小遊戲窗口的關閉介面尚未就緒",
+-    "runtime.7": "小遊戲退出窗口暫時不能關閉",
+-    "runtime.8": "小遊戲開始窗口暫時不能關閉",
++    "runtime.6": "小遊戲視窗的關閉介面尚未就緒",
++    "runtime.7": "小遊戲退出視窗暫時不能關閉",
++    "runtime.8": "小遊戲開始視窗暫時不能關閉",
+     "runtime.9": "小遊戲正常退出介面尚未就緒",
+-    "runtime.10": "獲得窗口的關閉介面尚未就緒",
+-    "runtime.11": "獲得窗口暫時不能關閉",
++    "runtime.10": "獲得視窗的關閉介面尚未就緒",
++    "runtime.11": "獲得視窗暫時不能關閉",
+     "runtime.12": "星脈主傳送點",
+     "runtime.13": "傳送錨點",
+     "runtime.14": "區域傳送點",
+@@ -49,8 +49,8 @@
+     "runtime.37": "祕境領獎台",
+     "runtime.38": "正在等待小遊戲正常退出",
+     "runtime.39": "等待小遊戲退出",
+-    "runtime.40": "正在重試關閉獲得窗口",
+-    "runtime.41": "等待獲得窗口關閉",
++    "runtime.40": "正在重試關閉獲得視窗",
++    "runtime.41": "等待獲得視窗關閉",
+     "runtime.42": "傳送點解鎖狀態未知",
+     "runtime.43": "已退出未完成的小遊戲",
+     "runtime.44": "星脈節點與增效設施",
+diff --git a/plugins/HomeAutomation/locales/zh-TW.json b/plugins/HomeAutomation/locales/zh-TW.json
+index 8d958f2..3704500 100644
+--- a/plugins/HomeAutomation/locales/zh-TW.json
++++ b/plugins/HomeAutomation/locales/zh-TW.json
+@@ -12,8 +12,8 @@
+     "settings.ranch": "自動收取牧場",
+     "settings.collect": "自動領取家園獎勵",
+     "settings.mute": "領獎時不跳彈窗",
+-    "mute.failed": "無法隱藏獎勵彈窗，請查看日誌",
+-    "mute.count": "已隱藏獎勵彈窗：{0} 次",
++    "mute.failed": "無法擋下獎勵彈窗，請查看錯誤日誌",
++    "mute.count": "已擋下獎勵彈窗：{0} 次",
+     "action.collect": "領取家園獎勵",
+     "action.farm": "澆水、收穫並補種",
+     "action.inventory": "用庫存最多的種子播種",

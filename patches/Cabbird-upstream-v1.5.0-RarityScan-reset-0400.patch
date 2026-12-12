@@ -1,0 +1,72 @@
+diff --git a/plugins/RarityScan/plugin.cpp b/plugins/RarityScan/plugin.cpp
+index 76ff4a0..e2dac80 100644
+--- a/plugins/RarityScan/plugin.cpp
++++ b/plugins/RarityScan/plugin.cpp
+@@ -212,9 +212,24 @@ constexpr auto kSpecialType = "Lens.Gameplay.Modules.BigWorld.EMonsterSpecialTyp
+ // what tells where they are. The record of the walk is therefore dated: the
+ // places of the pets do not change from one day to the next, but which
+ // pets are there does.
++//
++// The game renews them at four in the morning and not at midnight, so the
++// hours before four still belong to the day before.
++constexpr int kResetHour = 4;
+ std::string Today() {
+     SYSTEMTIME time{};
+     ::GetLocalTime(&time);
++    FILETIME stamp{};
++    if (::SystemTimeToFileTime(&time, &stamp)) {
++        ULARGE_INTEGER ticks{};
++        ticks.LowPart = stamp.dwLowDateTime;
++        ticks.HighPart = stamp.dwHighDateTime;
++        ticks.QuadPart -= static_cast<ULONGLONG>(kResetHour) * 60ull * 60ull * 10000000ull;
++        stamp.dwLowDateTime = ticks.LowPart;
++        stamp.dwHighDateTime = ticks.HighPart;
++        SYSTEMTIME shifted{};
++        if (::FileTimeToSystemTime(&stamp, &shifted)) time = shifted;
++    }
+     char buffer[16]{};
+     std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02d",
+         time.wYear, time.wMonth, time.wDay);
+@@ -7947,10 +7962,12 @@ void LoadKnown(Context& c) {
+             // before the day was written into it.
+             if (c.cacheDay_.empty()) c.cacheDay_ = Today();
+         }
++        // A record from before the day was counted from four in the morning
++        // may hold the pets of the day before, so it is read as an old one.
+         bool cacheIsToday{};
+         {
+             std::scoped_lock lock(c.cacheDayMutex_);
+-            cacheIsToday = c.cacheDay_ == Today();
++            cacheIsToday = c.cacheDay_ == Today() && cache.contains("resetHour") && cache["resetHour"] == kResetHour;
+         }
+         // The members of the groups the walk has reached.
+         //
+@@ -8051,12 +8068,7 @@ void LoadKnown(Context& c) {
+         // The groups the walk has come to. The answer is about the day the
+         // walk was made: the rare pets are new every day, so a group that
+         // held nothing then may hold one now.
+-        std::string recordDay;
+-    {
+-        std::scoped_lock lock(c.cacheDayMutex_);
+-        recordDay = c.cacheDay_;
+-    }
+-    if (recordDay == Today() && cache.contains("visited") && cache["visited"].is_array()) {
++    if (cacheIsToday && cache.contains("visited") && cache["visited"].is_array()) {
+             const auto& list = cache["visited"];
+             for (std::size_t number = 0; number < list.size(); ++number) {
+                 if (!list[number].is_string()) continue;
+@@ -8187,7 +8199,13 @@ std::string BuildCache(Context& c) {
+     Json cache = Json::object();
+     // The day of the record. The places of the pets do not change from one
+     // day to the next, but which pets are there does.
+-    cache["day"] = Today();
++    // The day the marks belong to: at the turn of the day they are cleared
++    // first, and the record is written after that.
++    {
++        std::scoped_lock lock(c.cacheDayMutex_);
++        cache["day"] = c.cacheDay_.empty() ? Today() : c.cacheDay_;
++    }
++    cache["resetHour"] = kResetHour;
+     Json pets = Json::object();
+     const auto caughtText = c.text.Text("state.caught", "Caught");
+     for (const auto& entry : c.known_) {

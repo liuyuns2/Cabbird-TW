@@ -1,0 +1,70 @@
+diff --git a/plugins/StoryTools/plugin.cpp b/plugins/StoryTools/plugin.cpp
+index 542876c..a319445 100644
+--- a/plugins/StoryTools/plugin.cpp
++++ b/plugins/StoryTools/plugin.cpp
+@@ -275,12 +275,13 @@ void PublishIntent(Context& ctx, const Settings& settings) noexcept {
+     ctx.playback_speed.store(settings.playback_speed, std::memory_order_relaxed);
+     ctx.speed_requested.store(settings.enabled && settings.speed_enabled, std::memory_order_release);
+     ctx.extension.SetIntentFlags(settings.enabled && settings.auto_skip, settings.enabled && settings.unlock_skip);
+-    ctx.extension.options = settings.enabled ?
++    ctx.extension.options = (settings.enabled ?
+         (settings.auto_pick ? story_extension::AutoPick : 0U) |
+         (settings.skip_animation ? story_extension::SkipAnimation : 0U) |
+         (settings.close_tutorial ? story_extension::CloseTutorial : 0U) |
+-        (settings.skip_guide ? story_extension::SkipGuide : 0U) |
+-        (settings.safe_guard ? story_extension::SafeGuard : 0U) : 0U;
++        (settings.skip_guide ? story_extension::SkipGuide : 0U) : 0U) |
++        // Continuous skip also runs while story tools are disabled.
++        (settings.safe_guard ? story_extension::SafeGuard : 0U);
+ }
+ CabbirdStatusV1 BindHotkeys(Context& ctx, const CabbirdHostApiV1* host) {
+     using Hotkeys = cabbird::plugins::FeatureHotkeys;
+diff --git a/plugins/StoryTools/tasks.hpp b/plugins/StoryTools/tasks.hpp
+index d691f0f..a69242a 100644
+--- a/plugins/StoryTools/tasks.hpp
++++ b/plugins/StoryTools/tasks.hpp
+@@ -214,8 +214,9 @@ public:
+         return false;
+     }
+ 
++    // Brings missing task objects back. It never reports task progress: whether a step is done is for the game to decide.
+     void Rescue(game::Values& v, std::vector<std::string>* diagnostics = nullptr) {
+-        auto* manager = Manager(v); auto* store = v.Store("Lens.Gameplay.UI.TaskStore");
++        auto* manager = Manager(v);
+         Object* dungeon{};
+         try { dungeon = v.Static(kWorld, "get_DungeonMgr"); } catch (...) {}
+         auto* map = Map(v);
+@@ -288,24 +289,14 @@ public:
+                 if (inDungeon && !conditions.empty() && std::all_of(conditions.begin(), conditions.end(), [&](Object* c) { return ShortType(v, c) == "TaskCondDungeonData"; })) {
+                     continue;
+                 }
+-                if (!v.Items(v.Get(node, "beforActionList")).empty() && !v.Bool(v.Call(store, "GetTaskNodeBeforIsFinish", {v.Box(task), v.Box(nodeId)})))
+-                    attempt_task([&] { v.Call(store, "ReqTaskClientBeforeSave", {v.Box(task), v.Box(nodeId), nullptr}); });
+-                auto* indices = v.r.NewGeneric("System.Collections.Generic.List`1", {"System.Int32"});
+                 for (auto* condition : conditions) {
+-                    const int index = v.Int(v.Get(condition, "index")); v.Call(indices, "Add", {v.Box(index)});
+                     if (auto* mapData = v.Get(condition, "mapData")) try_respawn(v.Int(v.Get(mapData, "targetId")));
+                     for (auto* mapData : v.Items(v.Get(condition, "mapDatas"))) try_respawn(v.Int(v.Get(mapData, "targetId")));
+                     for (auto key : {"npcId", "worldMapId", "createNpcId"}) {
+                         const int object = v.Int(v.Get(condition, key));
+                         if (object > 0) { try_respawn(object); break; }
+                     }
+-                    Target target{task, nodeId, index}; const auto type = ShortType(v, condition);
+-                    if (type == "TaskCondGuidedAchievementsData" || serverSide_.contains(Key(target))) continue;
+-                    attempt_task([&] { const auto request = For(v, condition, type, task); Send(v, request, target, nullptr); });
+                 }
+-                if (!v.Items(v.Get(node, "taskCondAfterActionList")).empty()) attempt_task([&] { v.Call(store, "ReqTaskClientCondAfterSave", {v.Box(task), v.Box(nodeId), indices, nullptr}); });
+-                if (!v.Items(v.Get(node, "afterActionList")).empty() && v.Int(v.Call(manager, "GetExcuteNode", {v.Box(task)})) == nodeId)
+-                    attempt_task([&] { v.Call(store, "ReqTaskClientAfterSave", {v.Box(task), v.Box(nodeId), nullptr}); });
+                 if (inDungeon) processed_dungeon_task = true;
+             } catch (const std::exception& error) {
+                 ++task_steps_attempted;
+@@ -500,7 +491,7 @@ private:
+                 }
+             }
+             if (!already_complete) v.Set(data, "active", v.Box(true));
+-        }
++        } else if (v.Bool(v.Call(map, "IsObjectComplete", {v.Box(id)}))) return;
+         if (already_complete) return;
+         try { Discover(v, id); } catch (...) {}
+         if (dungeon) {
