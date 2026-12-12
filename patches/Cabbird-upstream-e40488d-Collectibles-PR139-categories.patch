@@ -1,0 +1,133 @@
+diff --git a/plugins/Collectibles/locales/zh-CN.json b/plugins/Collectibles/locales/zh-CN.json
+index 20a7ea3c870a8b2cf0e31b787d4ada597bb18a5b..682b5eba52caa119028587a8057c645cbdd57cac 100644
+--- a/plugins/Collectibles/locales/zh-CN.json
++++ b/plugins/Collectibles/locales/zh-CN.json
+@@ -25,11 +25,13 @@
+     "category.uncategorized": "未分类",
+     "category.food": "食材",
+     "category.berry": "浆果",
++    "category.berry_fruit_tree": "浆果(果树)",
+     "category.medicinal": "药材",
+     "category.flower": "花卉",
+     "category.material_wood": "建材(木材)",
+     "category.material_ore": "建材(矿石)",
+     "category.material_other": "建材(其他)",
++    "category.material_textile": "建材(纺织)",
+     "category.kibo_egg": "奇波蛋",
+     "category.starlaw": "星律",
+     "name.starlaw_new_sprout_valley": "星律·新芽山谷",
+diff --git a/plugins/Collectibles/locales/zh-TW.json b/plugins/Collectibles/locales/zh-TW.json
+index 6def7bdf83e5bf34338698df0b827e55a75ee64a..0dd8e01d2b66a54aea15322b35e60dd869686c08 100644
+--- a/plugins/Collectibles/locales/zh-TW.json
++++ b/plugins/Collectibles/locales/zh-TW.json
+@@ -25,11 +25,13 @@
+     "category.uncategorized": "未分類",
+     "category.food": "食材",
+     "category.berry": "漿果",
++    "category.berry_fruit_tree": "漿果(果樹)",
+     "category.medicinal": "藥材",
+     "category.flower": "花卉",
+     "category.material_wood": "建材(木材)",
+     "category.material_ore": "建材(礦石)",
+     "category.material_other": "建材(其他)",
++    "category.material_textile": "建材(紡織)",
+     "category.kibo_egg": "奇波蛋",
+     "category.starlaw": "星律",
+     "name.starlaw_new_sprout_valley": "星律·新芽山谷",
+diff --git a/plugins/Collectibles/plugin.cpp b/plugins/Collectibles/plugin.cpp
+index 41587a4d0d149791ee1bc401434504c7653d4d6f..f7698cd966e74800315e797ba7a1cb03490f1224 100644
+--- a/plugins/Collectibles/plugin.cpp
++++ b/plugins/Collectibles/plugin.cpp
+@@ -41,9 +41,11 @@ constexpr std::int32_t kKiboEggCategoryId = std::numeric_limits<std::int32_t>::m
+ constexpr std::int32_t kBuildingMaterialWoodCategoryId = kKiboEggCategoryId - 5;
+ constexpr std::int32_t kBuildingMaterialOreCategoryId = kKiboEggCategoryId - 6;
+ constexpr std::int32_t kStarLawCategoryId = kKiboEggCategoryId - 7;
++// Added after the ids above were saved in settings: new groups take new ids, never a renumbering.
++constexpr std::int32_t kBerryFruitTreeCategoryId = kKiboEggCategoryId - 8;
+ constexpr std::uint32_t kUnsortedColumn = 11;
+ constexpr std::uint32_t kSortableColumnCount = 10;
+-constexpr auto kSchema = R"({"type":"object","required":["chests","collections","settleSeconds"],"additionalProperties":false,"properties":{"chests":{"type":"integer","minimum":0,"maximum":1},"collections":{"type":"integer","minimum":0,"maximum":1},"settleSeconds":{"type":"number","minimum":0.2,"maximum":3},"page":{"type":"integer","minimum":0,"maximum":1000000},"categories":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":64},"categoryVersion":{"type":"integer","minimum":1,"maximum":1},"readySeconds":{"type":"number","minimum":4,"maximum":30},"skipCompleteChests":{"type":"integer","minimum":0,"maximum":1},"startIndex":{"type":"integer","minimum":1,"maximum":1000000},"earlySkipEmpty":{"type":"integer","minimum":0,"maximum":1},"onlyUnknownNames":{"type":"integer","minimum":0,"maximum":1},"nameFilter":{"type":"string","maxLength":127},"sortColumn":{"type":"integer","minimum":0,"maximum":11},"sortAscending":{"type":"integer","minimum":0,"maximum":1}}})";
++constexpr auto kSchema = R"({"type":"object","required":["chests","collections","settleSeconds"],"additionalProperties":false,"properties":{"chests":{"type":"integer","minimum":0,"maximum":1},"collections":{"type":"integer","minimum":0,"maximum":1},"settleSeconds":{"type":"number","minimum":0.2,"maximum":3},"page":{"type":"integer","minimum":0,"maximum":1000000},"categories":{"type":"array","items":{"type":"integer","minimum":0},"maxItems":64},"categoryVersion":{"type":"integer","minimum":1,"maximum":2},"readySeconds":{"type":"number","minimum":4,"maximum":30},"skipCompleteChests":{"type":"integer","minimum":0,"maximum":1},"startIndex":{"type":"integer","minimum":1,"maximum":1000000},"earlySkipEmpty":{"type":"integer","minimum":0,"maximum":1},"onlyUnknownNames":{"type":"integer","minimum":0,"maximum":1},"nameFilter":{"type":"string","maxLength":127},"sortColumn":{"type":"integer","minimum":0,"maximum":11},"sortAscending":{"type":"integer","minimum":0,"maximum":1}}})";
+ struct Settings {
+     int chests{1}, collections{1};
+     float settleSeconds{.8f};
+@@ -66,7 +68,7 @@ struct Settings {
+ 
+     bool operator==(const Settings&) const = default;
+ };
+-void to_json(Json& j, const Settings& s) { j = {{"chests",s.chests},{"collections",s.collections},{"settleSeconds",s.settleSeconds},{"readySeconds",s.readySeconds},{"skipCompleteChests",s.skipCompleteChests},{"startIndex",s.startIndex},{"earlySkipEmpty",s.earlySkipEmpty},{"onlyUnknownNames",s.onlyUnknownNames},{"nameFilter",s.nameFilter},{"page",s.page},{"sortColumn",s.sortColumn},{"sortAscending",s.sortAscending},{"categories",s.categories},{"categoryVersion",1}}; }
++void to_json(Json& j, const Settings& s) { j = {{"chests",s.chests},{"collections",s.collections},{"settleSeconds",s.settleSeconds},{"readySeconds",s.readySeconds},{"skipCompleteChests",s.skipCompleteChests},{"startIndex",s.startIndex},{"earlySkipEmpty",s.earlySkipEmpty},{"onlyUnknownNames",s.onlyUnknownNames},{"nameFilter",s.nameFilter},{"page",s.page},{"sortColumn",s.sortColumn},{"sortAscending",s.sortAscending},{"categories",s.categories},{"categoryVersion",2}}; }
+ // Ids saved before "categoryVersion" existed: the game's types alone, or stand-ins for types 1-4.
+ void MigrateCategories(std::vector<std::int32_t>& ids) {
+     std::set<std::int32_t> migrated;
+@@ -89,7 +91,12 @@ void from_json(const Json& j, Settings& s) { j.at("chests").get_to(s.chests); j.
+     s.categories.clear();
+     if (const auto found = j.find("categories"); found != j.end() && found->is_array())
+         for (const auto& id : *found) if (id.is_number_integer()) s.categories.push_back(id.get<std::int32_t>());
+-    if (!j.contains("categoryVersion")) MigrateCategories(s.categories); }
++    if (!j.contains("categoryVersion")) MigrateCategories(s.categories);
++    // Version 2 split fruit-tree berries out of berries: a saved choice of berries keeps them.
++    if (j.value("categoryVersion", 0) < 2 &&
++        std::find(s.categories.begin(), s.categories.end(), kBerryCategoryId) != s.categories.end() &&
++        std::find(s.categories.begin(), s.categories.end(), kBerryFruitTreeCategoryId) == s.categories.end())
++        s.categories.push_back(kBerryFruitTreeCategoryId); }
+ bool Valid(const Settings& s) {
+     if (s.categories.size() > 64) return false;
+     return (s.chests == 0 || s.chests == 1) && (s.collections == 0 || s.collections == 1) &&
+@@ -107,20 +114,22 @@ struct KnownCollectible {
+     std::string_view nameKey;
+     std::string_view fallbackName;
+ };
+-constexpr std::array<KnownCollectible, 26> kKnownCollectibles{{
++constexpr std::array<KnownCollectible, 28> kKnownCollectibles{{
+     {10650, kBuildingMaterialOreCategoryId, "name.wind_copper_ore", "Wind Copper Ore"},
+     {10651, kBuildingMaterialOreCategoryId, "name.wind_copper_ore", "Wind Copper Ore"},
+     {10652, kBuildingMaterialOreCategoryId, "name.wind_copper_ore", "Wind Copper Ore"},
+     {10653, kBuildingMaterialOreCategoryId, "name.wind_copper_ore", "Wind Copper Ore"},
+-    {11000, kBerryCategoryId, "name.red_fruit", "Red Fruit"},
+-    {11001, kBerryCategoryId, "name.red_fruit", "Red Fruit"},
+-    {11002, kBerryCategoryId, "name.red_fruit", "Red Fruit"},
+-    {11003, kBerryCategoryId, "name.red_fruit", "Red Fruit"},
++    {11000, kBerryFruitTreeCategoryId, "name.red_fruit", "Red Fruit"},
++    {11001, kBerryFruitTreeCategoryId, "name.red_fruit", "Red Fruit"},
++    {11002, kBerryFruitTreeCategoryId, "name.red_fruit", "Red Fruit"},
++    {11003, kBerryFruitTreeCategoryId, "name.red_fruit", "Red Fruit"},
+     {11010, kBerryCategoryId, "name.kuyang_fruit", "Kuyang Fruit"},
+-    {11020, kBerryCategoryId, "name.tao_li_zi", "Taolizi"},
++    {11020, kBerryFruitTreeCategoryId, "name.tao_li_zi", "Taolizi"},
+     {11090, kBuildingMaterialWoodCategoryId, "name.youdang_tree", "You Dang Tree"},
+     {11190, kBuildingMaterialWoodCategoryId, "name.shrub", "Shrub"},
+     {11200, kBuildingMaterialWoodCategoryId, "name.shrub", "Shrub"},
++    {11201, kBuildingMaterialWoodCategoryId, "name.shrub", "Shrub"},
++    {11210, kBuildingMaterialWoodCategoryId, "name.shrub", "Shrub"},
+     {11220, kBuildingMaterialWoodCategoryId, "name.shrub", "Shrub"},
+     {11230, kBuildingMaterialWoodCategoryId, "name.shrub", "Shrub"},
+     {11460, kBuildingMaterialWoodCategoryId, "name.fengfeng_tree", "Fengfeng Tree"},
+@@ -155,8 +164,12 @@ constexpr std::array<std::pair<std::int32_t, std::int32_t>, 48> kCatalogItems{{
+ std::int32_t CategoryIdFor(const Target& target) {
+     if (const auto* known = KnownCollectibleFor(target.spawnerId)) return known->categoryId;
+     if (target.kind == "KiboEgg" || target.kind == "KiboEggI") return kKiboEggCategoryId;
+-    // The only wood spawners are in the table above, and cloud cotton (5012) is no ore.
+-    if (target.categoryId == kBuildingMaterialCategoryId && target.collectionId != 5012)
++    // Red fruit, taolizi and zhishi (1001, 1004, 1005) grow on fruit trees.
++    if (target.categoryId == kBerryCategoryId &&
++        (target.collectionId == 1001 || target.collectionId == 1004 || target.collectionId == 1005))
++        return kBerryFruitTreeCategoryId;
++    // The only wood spawners are in the table above. Type 5 keeps the textiles: moonhemp (5009) and cloud cotton (5012).
++    if (target.categoryId == kBuildingMaterialCategoryId && target.collectionId != 5009 && target.collectionId != 5012)
+         return kBuildingMaterialOreCategoryId;
+     return target.categoryId;
+ }
+@@ -328,10 +341,11 @@ std::string StatusDetail(std::string_view api, const CabbirdStatusV1& status) {
+ std::string CategoryLabel(Context& c, std::int32_t id) {
+     switch (id) {
+         case kBerryCategoryId: return c.text.Text("category.berry", "Berries");
++        case kBerryFruitTreeCategoryId: return c.text.Text("category.berry_fruit_tree", "Berries (fruit trees)");
+         case kMedicinalCategoryId: return c.text.Text("category.medicinal", "Medicinal herbs");
+         case kFlowerCategoryId: return c.text.Text("category.flower", "Flowers");
+         case kFoodCategoryId: return c.text.Text("category.food", "Food");
+-        case kBuildingMaterialCategoryId: return c.text.Text("category.material_other", "Building materials (other)");
++        case kBuildingMaterialCategoryId: return c.text.Text("category.material_textile", "Building materials (textile)");
+         case kBuildingMaterialWoodCategoryId: return c.text.Text("category.material_wood", "Building materials (wood)");
+         case kBuildingMaterialOreCategoryId: return c.text.Text("category.material_ore", "Building materials (ore)");
+         case kKiboEggCategoryId: return c.text.Text("category.kibo_egg", "Kibo Egg");

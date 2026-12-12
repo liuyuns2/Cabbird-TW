@@ -68,7 +68,6 @@
     "action.skip-guide": "跳过当前引导",
     "settings.safe-guard": "安全跳过防护",
     "guard.story-protected": "安全防护：剧情受保护节点，已暂停自动跳过",
-    "guard.task-protected": "安全防护：任务或机关同步中，已暂停自动跳过",
-    "guard.unknown": "安全防护：无法确认剧情状态，已暂停自动跳过，仍可手动跳过"
+    "guard.task-protected": "安全防护：任务或机关同步中，已暂停自动跳过"
   }
 }

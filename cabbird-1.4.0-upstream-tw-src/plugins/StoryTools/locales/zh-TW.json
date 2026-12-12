@@ -68,7 +68,6 @@
     "action.skip-guide": "跳過目前引導",
     "settings.safe-guard": "安全跳過防護",
     "guard.story-protected": "安全防護：劇情受保護節點，已暫停自動跳過",
-    "guard.task-protected": "安全防護：任務或機關同步中，已暫停自動跳過",
-    "guard.unknown": "安全防護：無法確認劇情狀態，已暫停自動跳過，仍可手動跳過"
+    "guard.task-protected": "安全防護：任務或機關同步中，已暫停自動跳過"
   }
 }
