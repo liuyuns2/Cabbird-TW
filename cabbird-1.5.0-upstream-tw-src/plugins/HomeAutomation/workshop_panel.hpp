@@ -177,6 +177,7 @@ public:
         cook_.Reset();
         goods_.Reset();
         local_.hatching = local_.cooking = local_.crafting = false;
+        local_.cardSkipped = 0;
         ++local_.version;
         std::scoped_lock guard(lock_);
         inbox_.clear();
@@ -415,17 +416,25 @@ private:
     }
 
     void TickHatch(Runtime& r) {
-        const auto [sent, collected, skipped, missingCard] =
+        const auto [sent, collected, cancelled, skipped, missingCard, cardError] =
             hatchery_.Tick(r, hatchRun_.eggKinds, settingsSeen_.hatchCollect != 0, settingsSeen_.confirmWait);
+        if (!cardError.empty() && !hatchCardWarned_) {
+            hatchCardWarned_ = true;
+            Log("catch cards unreadable, hatching without the card check: " + cardError);
+        }
         local_.hatched += static_cast<std::uint64_t>(sent);
         local_.collected += static_cast<std::uint64_t>(collected);
         if (sent > 0) Note(F("workshop.log.hatch_sent", "Queued {0} eggs", {std::to_string(sent)}));
         if (collected > 0) Note(F("workshop.log.hatch_collected", "Collected {0} hatches", {std::to_string(collected)}));
+        if (cancelled > 0)
+            Note(F("workshop.log.hatch_cancelled", "Detected {0} manually canceled eggs. They will not be queued again this run",
+                {std::to_string(cancelled)}));
         // Eggs without cards are skipped and the run goes on collecting; they go out once cards are added.
         // Counted only with the home loaded, and logged once each time skipping starts, not every check.
         if (!local_.stakes.empty()) {
             if (skipped > 0 && local_.cardSkipped == 0) {
-                Note(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards", {std::to_string(skipped)}));
+                Note(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Change the default capture card",
+                    {std::to_string(skipped)}));
                 Log("skipping " + std::to_string(skipped) + " eggs: no catch card " + std::to_string(missingCard) + " left",
                     CABBIRD_CORE_LOG_LEVEL_V1_INFO);
             }
@@ -552,8 +561,15 @@ private:
         case Kind::StartHatch:
             SetOwner(command);
             hatchRun_ = command.settings;
-            hatchery_.Reset();
+            // Eggs already on a stake are remembered, so one the player takes back is not sent again.
+            // A run picked up from the last session may start before the egg list can be read.
+            try {
+                hatchery_.Begin(r);
+            } catch (...) {
+                hatchery_.Reset();
+            }
             local_.cardSkipped = 0;
+            hatchCardWarned_ = false;
             nextTick_ = {};
             hatching_ = true;
             hatchSite_ = {command.resumed, false};
@@ -563,6 +579,7 @@ private:
         case Kind::StopHatch:
             if (hatching_) Note(T("workshop.log.hatch_stop", "Hatching stopped"));
             hatching_ = false;
+            local_.cardSkipped = 0;
             break;
         case Kind::StartCook:
             SetOwner(command);
@@ -738,7 +755,8 @@ private:
             Text(F("workshop.hatch.running", "Running, {0} eggs queued", {std::to_string(shown_.hatched)}));
             if (shown_.cardSkipped > 0) {
                 SameLine();
-                Text(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards", {std::to_string(shown_.cardSkipped)}));
+                Text(F("workshop.hatch.card_skipped", "{0} eggs skipped for lack of catch cards. Change the default capture card",
+                    {std::to_string(shown_.cardSkipped)}));
             }
         }
         if (shown_.stakes.empty()) Text(T("workshop.hatch.no_stake", "No hatch stake in the home"));
@@ -1015,6 +1033,7 @@ private:
     std::vector<Command> resumed_;          // Load fills, then Game: the last session's runs, until they start
     Clock::time_point resumeNext_{};
     SiteState hatchSite_, cookSite_, goodsSite_;
+    bool hatchCardWarned_{};  // the unreadable catch cards were logged for this hatching run
     Layout layout_;  // from the package Profile, immutable after Bind
     std::string layoutError_;
 

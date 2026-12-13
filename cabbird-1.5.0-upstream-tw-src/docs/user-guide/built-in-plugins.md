@@ -36,10 +36,12 @@
 | Buff 管理（Buff Tools） | `carolbicsi.buff-tools` | CarolBicsi | 原生 Buff 筛选、收藏、应用与停用 |
 | 试用奇波（Trial Kibo） | `wz.trial-kibo` | W//Z | 本地试用奇波、属性、因子、皮肤、预设、编队与骑乘 |
 | 外观与角色试用（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
+| 特殊宿舍服装（SpecialDormOutfit） | `cabbird.special-dorm-outfit` | Lazarites | 小玉与米砂专属宿舍造型、衣物贴合、原生骨骼动态及分部位不透明度 |
 | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 背包、种子、建筑与奇波资料导出，筛选并确认分批放生 |
 | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird | 按规则放生仓库奇波，并导出包裹、家园与奇波数据 |
 | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪与制作商品 |
 | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador | 家园与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
+| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador | 法兰塔的普通攻击必定接上追击 |
 | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
 | 世界工具（World Tools） | `cabbird.world-tools` | Cabbird | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
 | 路线捕捉（Route Capture） | `sakuya.route-capture` | Sakuya | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
@@ -120,6 +122,7 @@
 | 更好的动作（BetterPose） | `config-better-pose-settings.json` |
 | 相机工具（Camera Tools） | `config-camera-tools-settings.json` |
 | 第一人称视角（First Person） | `config-first-person-settings.json` |
+| 特殊宿舍服装（SpecialDormOutfit） | `config-special-dorm-outfit-settings.json` |
 | 家园奇波排班 | `config-home-kibo-planner-settings.json` |
 | 抓工作奇波 | `config-work-kibo-settings.json` |
 | 首领巡回 | `config-boss-kibo-settings.json` |
@@ -508,6 +511,17 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一�
 
 保存项：视角开关、自动定位开关、手动眼高、前后偏移、FOV、隐藏自身模型与快捷键。升级到双眼定位时，旧配置的前后偏移重置为默认值一次；之后调整的偏移正常持久化。其余设置保留，旧配置默认开启自动定位。
 
+## 特殊宿舍服装（SpecialDormOutfit）
+
+只处理小玉与米砂的专属宿舍造型，普通宿舍睡衣不在选单中。展开角色条目并勾选是否应用后，点击窗口顶部“应用／重建已选造型”；重新加载插件后仍需手动应用。全局设置包括总开关、角色界面／PV 模型和衣物惯性，随应用按钮生效。
+
+已应用造型的衣物不透明度和本地肤色覆盖实时更新，不需要重新应用。小玉分为双层蕾丝袖子、外衣与装饰、内裤、丝袜四组；米砂分为外衣与装饰、内裤、丝袜三组，均为 0–100%，眼罩独立跟随头部且不参与透明度调整。设置由宿主保存，停用时恢复原模型。
+
+通过原生绑定姿势校正独立显示模型，保留世界动画及次级骨骼映射，并为贴身衣料、裙摆和袖料处理接触与有界惯性。按受控角色身份隐藏下场角色，不修改服务器数据。各造型分别维护骨骼、网格、UV 与肤色参考资料。
+
+> [!IMPORTANT]
+> 与 BetterPose、CharacterScale 的相机跟随共用 `RunAfterLateUpdate` Hook，不能保证同时运行；入口被占用时保留原模型并记录错误。不要让其他外观插件同时替换相同角色。详见 [SpecialDormOutfit](../../plugins/SpecialDormOutfit/README.md) 的兼容范围与验证限制。
+
 ## No Skill Cooldown
 
 清除当前角色与奇波的技能冷却与充能，默认加载即生效，可在插件窗口开关或配置快捷键。
@@ -613,3 +627,15 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
 余额只在窗口显示或购买运行中每秒刷新。
 
 保存项：当前页、勾选的商品与两种货币的保留额。
+
+## 简化输出循环（Easy Rotation）
+
+目前只有「法兰塔 - 普攻必定追击」一个开关。控制法兰塔时，普攻之后的点击改接追击第一段，
+追击每一段之后的点击接下一段，三段追击结束后的点击照常开始普攻；控制其他角色时不做任何改动。
+替换经游戏自身的 `SkillUtility.CastNextSkill` 发出，与手动接上追击相同；技能释放后游戏自己接上的追击不会被替换。
+
+插件把 `assets/easy_rotation.lua` 装入游戏的 Lua 环境运行。装入或执行失败时窗口显示提示，原因写入运行日志，
+5 秒后重试；游戏重新建立 Lua 环境后自动重新装入。开发者模式下另有「记录技能状态」开关，
+把每次技能状态变化与替换写入运行日志。
+
+保存项：两个开关。

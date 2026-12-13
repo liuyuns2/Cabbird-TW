@@ -97,7 +97,8 @@ set_property(TARGET HomeKiboPlanner PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 cabbird_add_plugin(HomeAutomation
     SOURCES plugins/HomeAutomation/plugin.cpp
     MANIFEST plugins/HomeAutomation/manifest.json
-    PACKAGE_NAME HomeAutomation)
+    PACKAGE_NAME HomeAutomation
+    SHARED_ASSET plugins/shared/assets/names.json)
 target_link_libraries(HomeAutomation PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(HomeAutomation PRIVATE /utf-8)
 cabbird_add_plugin(DormOutfit
@@ -106,6 +107,13 @@ cabbird_add_plugin(DormOutfit
     PACKAGE_NAME DormOutfit)
 target_link_libraries(DormOutfit PRIVATE nlohmann_json::nlohmann_json)
 target_compile_options(DormOutfit PRIVATE /utf-8)
+
+cabbird_add_plugin(SpecialDormOutfit
+    SOURCES plugins/SpecialDormOutfit/plugin.cpp
+    MANIFEST plugins/SpecialDormOutfit/manifest.json
+    PACKAGE_NAME SpecialDormOutfit)
+target_link_libraries(SpecialDormOutfit PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(SpecialDormOutfit PRIVATE /utf-8)
 cabbird_add_plugin(WorldTools
     SOURCES plugins/WorldTools/plugin.cpp
     MANIFEST plugins/WorldTools/manifest.json
@@ -117,6 +125,12 @@ cabbird_add_plugin(AutoShop
     MANIFEST plugins/AutoShop/manifest.json
     PACKAGE_NAME AutoShop)
 target_link_libraries(AutoShop PRIVATE nlohmann_json::nlohmann_json)
+
+cabbird_add_plugin(EasyRotation
+    SOURCES plugins/EasyRotation/plugin.cpp
+    MANIFEST plugins/EasyRotation/manifest.json
+    PACKAGE_NAME EasyRotation)
+target_link_libraries(EasyRotation PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(CombatTools
     SOURCES plugins/CombatTools/plugin.cpp
@@ -287,7 +301,8 @@ set_property(TARGET RarityScan PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 cabbird_add_plugin(Collectibles
     SOURCES plugins/Collectibles/plugin.cpp
     MANIFEST plugins/Collectibles/manifest.json
-    PACKAGE_NAME Collectibles)
+    PACKAGE_NAME Collectibles
+    SHARED_ASSET plugins/shared/assets/names.json)
 target_link_libraries(Collectibles PRIVATE nlohmann_json::nlohmann_json)
 
 cabbird_add_plugin(KiboRelease

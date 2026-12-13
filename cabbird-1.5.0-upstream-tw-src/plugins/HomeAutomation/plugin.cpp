@@ -1,6 +1,7 @@
 // Home actions ported from CabbirdAP/Kibo and the CarolBcsi maintenance branch
 // The host owns scheduling, configuration, windows and the game-thread runtime
 #include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/home_names.hpp"
 #include "cabbird/plugin_support/feature_hotkeys.hpp"
 #include "home_native.hpp"
 #include "reward_mute.hpp"

@@ -1,0 +1,625 @@
+diff --git a/README.md b/README.md
+index cf8890c..c1462ae 100644
+--- a/README.md
++++ b/README.md
+@@ -68,6 +68,7 @@
+ | **奇波家园** | 背包、种子、建筑与奇波资料导出，按规则筛选并确认分批放生结果 |
+ | **家园自动化** | 浇水、收获、补种、牧场收取、建筑与中心奖励，石磨按目标或黑白名单加工作物 |
+ | **自动购买** | 从家园与尤尼 NPC 商店购买勾选的商品，按库存与保留余额逐项购买 |
++| **简化输出循环** | 法兰塔的普通攻击必定接上追击 |
+ | **世界工具** | 自动钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
+ | **路线捕捉** | 附近、全图、图鉴和记录点模式，捕捉与击杀名单、路线及等待期任务 |
+ | **地图标记** | 探索点、奇波蛋与每日宝箱分类，传送和逐个交互 |
+diff --git a/cmake/CabbirdBuiltinPlugins.cmake b/cmake/CabbirdBuiltinPlugins.cmake
+index e4ecd82..c09325f 100644
+--- a/cmake/CabbirdBuiltinPlugins.cmake
++++ b/cmake/CabbirdBuiltinPlugins.cmake
+@@ -125,6 +125,12 @@ cabbird_add_plugin(AutoShop
+     PACKAGE_NAME AutoShop)
+ target_link_libraries(AutoShop PRIVATE nlohmann_json::nlohmann_json)
+ 
++cabbird_add_plugin(EasyRotation
++    SOURCES plugins/EasyRotation/plugin.cpp
++    MANIFEST plugins/EasyRotation/manifest.json
++    PACKAGE_NAME EasyRotation)
++target_link_libraries(EasyRotation PRIVATE nlohmann_json::nlohmann_json)
++
+ cabbird_add_plugin(CombatTools
+     SOURCES plugins/CombatTools/plugin.cpp
+     MANIFEST plugins/CombatTools/manifest.json
+diff --git a/docs/user-guide/built-in-plugins.md b/docs/user-guide/built-in-plugins.md
+index 87911ce..c27eadb 100644
+--- a/docs/user-guide/built-in-plugins.md
++++ b/docs/user-guide/built-in-plugins.md
+@@ -41,6 +41,7 @@
+ | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird | 按规则放生仓库奇波，并导出包裹、家园与奇波数据 |
+ | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪与制作商品 |
+ | 自动购买（Auto Shop） | `cabbird.auto-shop` | Cabbird / Compeador | 家园与尤尼 NPC 商店按勾选、库存与保留余额自动购买 |
++| 简化输出循环（Easy Rotation） | `cabbird.easy-rotation` | Cabbird / Compeador | 法兰塔的普通攻击必定接上追击 |
+ | 家园奇波排班（Home Kibo Planner） | `cabbird.home-kibo-planner` | 帕鲁 | 扫描家园岗位、推荐并执行派驻、一键撤回在岗奇波 |
+ | 世界工具（World Tools） | `cabbird.world-tools` | Cabbird | 钓鱼、时间天气、画面控制、星脉恢复、迷雾与常用界面 |
+ | 路线捕捉（Route Capture） | `sakuya.route-capture` | Sakuya | 附近、全图、补图鉴、记录点捕捉与击杀任务 |
+@@ -626,3 +627,15 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
+ 余额只在窗口显示或购买运行中每秒刷新。
+ 
+ 保存项：当前页、勾选的商品与两种货币的保留额。
++
++## 简化输出循环（Easy Rotation）
++
++目前只有「法兰塔 - 普攻必定追击」一个开关。控制法兰塔时，普攻之后的点击改接追击第一段，
++追击每一段之后的点击接下一段，三段追击结束后的点击照常开始普攻；控制其他角色时不做任何改动。
++替换经游戏自身的 `SkillUtility.CastNextSkill` 发出，与手动接上追击相同；技能释放后游戏自己接上的追击不会被替换。
++
++插件把 `assets/easy_rotation.lua` 装入游戏的 Lua 环境运行。装入或执行失败时窗口显示提示，原因写入运行日志，
++5 秒后重试；游戏重新建立 Lua 环境后自动重新装入。开发者模式下另有「记录技能状态」开关，
++把每次技能状态变化与替换写入运行日志。
++
++保存项：两个开关。
+diff --git a/plugins/EasyRotation/assets/easy_rotation.lua b/plugins/EasyRotation/assets/easy_rotation.lua
+new file mode 100644
+index 0000000..13225f0
+--- /dev/null
++++ b/plugins/EasyRotation/assets/easy_rotation.lua
+@@ -0,0 +1,235 @@
++-- EasyRotation game-side module. The EasyRotation plugin installs this chunk into the game's
++-- xLua VM and calls CabbirdEasyRotation.tick once per Game frame while it is active.
++-- Every name below is a public C# member read through xLua (generated wrapper or reflection),
++-- not layout data. A member that cannot be read is reported once and treated as nil.
++local M = {}
++
++local BigWorld = CS.Lens.Gameplay.Modules.BigWorld
++local Time = CS.UnityEngine.Time
++
++-- Compared between frames and printed in this order; the per-frame skill frame is printed
++-- with each change but never triggers one by itself.
++local FIELDS = {
++  "hero", "entity", "attackSkill", "lastNormal", "nextSlot",
++  "slotSkill", "slotIndex", "slotSub",
++  "cur", "curSlot", "curSub", "last", "state",
++  "cont", "contGroup", "contIndex", "nextId", "nextIndex",
++}
++local PENDING_FRAMES = 30
++
++local lines = {}
++local reported = {}
++local previous = nil
++local normal = {}           -- [hero] = { [skillId] = true }: Attack-slot skill and its combo continuations
++local pending = nil
++local attackSlot = nil
++local slotResolved = false
++local trace = false         -- verbose: state changes and replacements are logged only then
++
++local function log(format, ...)
++  lines[#lines + 1] = string.format(format, ...)
++end
++
++local function note(format, ...)
++  if trace then log(format, ...) end
++end
++
++local function report(name, err)
++  if not reported[name] then
++    reported[name] = true
++    log("read failed: %s: %s", name, tostring(err))
++  end
++end
++
++local function get(object, name)
++  if object == nil then return nil end
++  local ok, value = pcall(function() return object[name] end)
++  if ok then return value end
++  report(name, value)
++  return nil
++end
++
++local function invoke(object, name, ...)
++  if object == nil then return nil end
++  local count, args = select("#", ...), { ... }
++  local ok, value = pcall(function() return object[name](object, table.unpack(args, 1, count)) end)
++  if ok then return value end
++  report(name, value)
++  return nil
++end
++
++-- xLua hands enums over as userdata unless the enum is GC-optimised to a number.
++local function number(value)
++  if value == nil or type(value) == "number" then return value end
++  local ok, result = pcall(function() return CS.System.Convert.ToInt32(value) end)
++  if ok and type(result) == "number" then return result end
++  ok, result = pcall(function() return value:GetHashCode() end)
++  if ok and type(result) == "number" then return result end
++  return nil
++end
++
++local function text(value)
++  if value == nil then return nil end
++  return tostring(value)
++end
++
++local function resolveAttackSlot()
++  if not slotResolved then
++    slotResolved = true
++    attackSlot = number(get(BigWorld.ESkillSlotType, "Attack"))
++    note("ESkillSlotType.Attack = %s", tostring(attackSlot))
++  end
++  return attackSlot
++end
++
++local function controlledHero()
++  local handle = get(BigWorld.EntityManager, "ControllingHeroEntity")
++  if handle == nil or not invoke(handle, "IsValid") then return nil end
++  local data = get(get(handle, "entity"), "data")
++  if data == nil then return nil end
++  return handle, data
++end
++
++local function snapshot(data)
++  local s = {}
++  s.hero = get(data, "configId")
++  s.entity = get(data, "entityId")
++  local property = get(data, "skillProperty")
++  s.attackSkill = get(property, "attackSkillId")
++  s.lastNormal = get(property, "lastCastNormalAttackId")
++  s.nextSlot = get(property, "nextSkillSlot")
++  if attackSlot ~= nil then
++    local skill = invoke(property, "GetSkillBySlot", attackSlot)
++    s.slotSkill = get(skill, "id")
++    local player = get(skill, "skillPlayer")
++    s.slotIndex = get(player, "skillIndex")
++    s.slotSub = get(player, "currentSubSkillIndex")
++  end
++  local sync = get(data, "skillSyncInfo")
++  s.cur = get(sync, "curSkillId")
++  s.curSlot = get(sync, "curSkillSlot")
++  s.last = get(sync, "lastSkillId")
++  s.state = text(get(sync, "skillState"))
++  s.cont = get(sync, "inContinuousAttack")
++  s.contGroup = get(sync, "nextContinuousAttackGroupId")
++  s.contIndex = get(sync, "nextContinuousAttackGroupIndex")
++  s.nextId = get(sync, "nextSkillId")
++  s.nextIndex = get(sync, "nextSkillIndex")
++  s.frame = get(sync, "curFrame")
++  if s.cur ~= nil and s.cur ~= 0 then
++    local current = invoke(property, "GetSkill", s.cur, false)
++    s.curSub = get(get(current, "skillPlayer"), "currentSubSkillIndex")
++  end
++  return s
++end
++
++local function stamp(frame, now, s)
++  return string.format("f=%s t=%s skillFrame=%s", tostring(frame),
++    type(now) == "number" and string.format("%.3f", now) or tostring(now), tostring(s.frame))
++end
++
++local function logChanges(before, s, frame, now)
++  local parts = {}
++  if before == nil or before.entity ~= s.entity then
++    for _, key in ipairs(FIELDS) do parts[#parts + 1] = key .. "=" .. tostring(s[key]) end
++    log("%s hero %s", stamp(frame, now, s), table.concat(parts, " "))
++    return
++  end
++  for _, key in ipairs(FIELDS) do
++    if before[key] ~= s[key] then
++      parts[#parts + 1] = key .. " " .. tostring(before[key]) .. "->" .. tostring(s[key])
++    end
++  end
++  if #parts > 0 then log("%s %s", stamp(frame, now, s), table.concat(parts, " ")) end
++end
++
++-- enabled: replace the normal attack a click asks for with the chosen follow-up hit;
++-- verbose: log every state change and replacement (read failures are always reported, once each);
++-- targets: [heroConfigId] = { entry = { skillId, index }, ["skillId#index"] = true, ... };
++-- fresh: the last frame was not ticked, so the remembered state is stale.
++-- Returns status and newline-separated log lines.
++function M.tick(enabled, verbose, targets, fresh)
++  lines = {}
++  trace = verbose
++  if fresh then previous, pending = nil, nil end
++  local frame = get(Time, "frameCount")
++  local now = get(Time, "time")
++  local handle, data = controlledHero()
++  if data == nil then
++    if previous ~= nil then note("controlled hero lost") end
++    previous, pending = nil, nil
++    return "nohero", table.concat(lines, "\n")
++  end
++  resolveAttackSlot()
++  local s = snapshot(data)
++  local before = previous
++  if before ~= nil and before.entity ~= s.entity then
++    before, pending = nil, nil
++  end
++  if verbose then logChanges(before, s, frame, now) end
++
++  -- A click queues the next skill (nextSkillId/Index) and the game starts it on the next frame,
++  -- or starts a fresh normal attack directly. Inside the short ContinuousAttack window a click
++  -- queues the next normal attack; a later click queues the follow-up instead.
++  local queued = before ~= nil and s.nextId ~= nil and s.nextId > 0 and
++    (s.nextId ~= before.nextId or s.nextIndex ~= before.nextIndex)
++  local known = normal[s.hero]
++  if known == nil then
++    known = {}
++    -- An unreadable hero ID is nil, and a nil table key raises an error.
++    if s.hero ~= nil then normal[s.hero] = known end
++  end
++  if s.attackSkill ~= nil and s.attackSkill > 0 then known[s.attackSkill] = true end
++  -- A buffered click can consume the window in the frame it opens, so cont=true is not always seen.
++  if s.contGroup ~= nil and s.contGroup > 0 then known[s.contGroup] = true end
++
++  if pending ~= nil then
++    if s.cur == pending.id and s.curSub == pending.index then
++      note("%s follow-up started: skill %s index %s after %s frames", stamp(frame, now, s),
++        tostring(s.cur), tostring(s.curSub), tostring(frame - pending.frame))
++      pending = nil
++    elseif type(frame) ~= "number" or frame - pending.frame > PENDING_FRAMES then
++      note("%s follow-up did not start within %d frames: skill %s index %s state %s", stamp(frame, now, s),
++        PENDING_FRAMES, tostring(s.cur), tostring(s.curSub), tostring(s.state))
++      pending = nil
++    end
++  end
++
++  -- chosen = { entry = { id, index }, ["id#index"] = true, ... } for the current hero.
++  local chosen = targets and s.hero ~= nil and targets[s.hero] or nil
++  local into = nil  -- the normal attack the click asked for: queued, or started directly
++  if before ~= nil then
++    if queued and known[s.nextId] then
++      into = { s.nextId, s.nextIndex, "queued" }
++    elseif s.cur ~= nil and s.cur ~= before.cur and known[s.cur] then
++      into = { s.cur, s.curSub, "started" }
++    end
++  end
++  local replacement = nil
++  -- A click that already leads into the follow-up skill is the game's own follow-up, e.g. the
++  -- hits it grants after the hero's skill; those are never replaced.
++  if enabled and chosen ~= nil and chosen.entry ~= nil and into ~= nil and into[1] ~= chosen.entry[1] and
++     pending == nil and before.cur ~= nil and before.cur > 0 then
++    local nextHit = before.curSub ~= nil and (tostring(before.cur) .. "#" .. tostring(before.curSub + 1)) or nil
++    if before.cur == before.attackSkill and into[3] == "queued" then
++      replacement = chosen.entry
++    elseif chosen[tostring(before.cur) .. "#" .. tostring(before.curSub)] and nextHit ~= nil and chosen[nextHit] then
++      replacement = { before.cur, before.curSub + 1 }
++    end
++  end
++  if replacement ~= nil and not (into[1] == replacement[1] and into[2] == replacement[2]) then
++    local ok, err = pcall(function() BigWorld.SkillUtility.CastNextSkill(handle, replacement[1], replacement[2]) end)
++    if not ok then report("CastNextSkill", err) end
++    note("%s replace %s normal attack %s index %s after skill %s index %s -> follow-up %s index %s: %s",
++      stamp(frame, now, s), into[3], tostring(into[1]), tostring(into[2]), tostring(before.cur),
++      tostring(before.curSub), tostring(replacement[1]), tostring(replacement[2]),
++      ok and "requested" or ("failed " .. tostring(err)))
++    if ok and type(frame) == "number" then pending = { id = replacement[1], index = replacement[2], frame = frame } end
++  end
++
++  previous = s
++  return "ok", table.concat(lines, "\n")
++end
++
++rawset(_G, "CabbirdEasyRotation", M)
++return "installed"
+diff --git a/plugins/EasyRotation/locales/zh-CN.json b/plugins/EasyRotation/locales/zh-CN.json
+new file mode 100644
+index 0000000..c3cf265
+--- /dev/null
++++ b/plugins/EasyRotation/locales/zh-CN.json
+@@ -0,0 +1,11 @@
++{
++  "schemaVersion": 1,
++  "locale": "zh-CN",
++  "messages": {
++    "window.title": "简化输出循环",
++    "plugin.description": "简化部分角色操作，目前仅有让法兰塔的普通攻击必定追击",
++    "toggle.faranta": "法兰塔 - 普攻必定追击",
++    "toggle.logging": "记录技能状态",
++    "error.lua": "Lua 模块执行失败，详见运行日志"
++  }
++}
+diff --git a/plugins/EasyRotation/locales/zh-TW.json b/plugins/EasyRotation/locales/zh-TW.json
+new file mode 100644
+index 0000000..1bf1cad
+--- /dev/null
++++ b/plugins/EasyRotation/locales/zh-TW.json
+@@ -0,0 +1,11 @@
++{
++  "schemaVersion": 1,
++  "locale": "zh-TW",
++  "messages": {
++    "window.title": "簡化輸出循環",
++    "plugin.description": "簡化部分角色操作，目前僅有讓法蘭塔的普通攻擊必定追擊",
++    "toggle.faranta": "法蘭塔 - 普攻必定追擊",
++    "toggle.logging": "記錄技能狀態",
++    "error.lua": "Lua 模組執行失敗，詳見執行日誌"
++  }
++}
+diff --git a/plugins/EasyRotation/manifest.json b/plugins/EasyRotation/manifest.json
+new file mode 100644
+index 0000000..41ec6c2
+--- /dev/null
++++ b/plugins/EasyRotation/manifest.json
+@@ -0,0 +1,24 @@
++{
++  "schemaVersion": 2,
++  "id": "cabbird.easy-rotation",
++  "name": "Easy Rotation",
++  "description": "Makes Faranta's normal attacks always chain into her follow-up.",
++  "author": "Cabbird / Compeador",
++  "license": "AGPL-3.0-only",
++  "version": "1.0.0",
++  "entry": "plugin.dll",
++  "api": { "major": 1, "minMinor": 0, "maxMinor": 0 },
++  "games": ["ap"],
++  "builds": ["ap-*"],
++  "loadPhase": "game-ready",
++  "services": [
++    { "id": "cabbird.core", "minVersion": 1 },
++    { "id": "cabbird.ui", "minVersion": 1 },
++    { "id": "cabbird.window", "minVersion": 1 },
++    { "id": "cabbird.localization", "minVersion": 1 },
++    { "id": "cabbird.config", "minVersion": 1 },
++    { "id": "cabbird.scheduler", "minVersion": 1 },
++    { "id": "cabbird.unity.il2cpp", "minVersion": 1 }
++  ],
++  "capabilities": ["ui", "ui-window", "configuration", "scheduler", "unity-il2cpp"]
++}
+diff --git a/plugins/EasyRotation/plugin.cpp b/plugins/EasyRotation/plugin.cpp
+new file mode 100644
+index 0000000..0d84d71
+--- /dev/null
++++ b/plugins/EasyRotation/plugin.cpp
+@@ -0,0 +1,257 @@
++// Easy Rotation: makes Faranta's normal attacks always chain into her follow-up. When a click asks
++// for the next normal attack after her Attack-slot skill or a follow-up hit, the next follow-up hit
++// is queued instead. Developer mode adds a log of every skill-state transition.
++// Game work lives in the game's own Lua VM (assets/easy_rotation.lua, installed through LuaBridge);
++// this file owns settings, the window and log forwarding. Lua is only entered inside with_runtime.
++#include "cabbird/plugin_support/lua.hpp"
++#include "cabbird/plugin_support/automation.hpp"
++
++#include <atomic>
++#include <chrono>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <mutex>
++
++namespace {
++using namespace cabbird::sdk;
++using namespace cabbird::plugins;
++using cabbird::plugins::automation::WindowFrame;
++using Clock = std::chrono::steady_clock;
++
++constexpr std::size_t kMaximumModule = 256 * 1024;
++constexpr auto kInstallRetry = std::chrono::seconds(5);
++
++// Game data IDs, matched against the hero config ID and skill IDs the game reports at runtime.
++// Faranta (hero 111001): her follow-up skill 11100105 has three hits, indexes 0 to 2.
++struct FollowUp { std::int32_t hero, skill, hits; };
++constexpr FollowUp kFaranta{111001, 11100105, 3};
++
++struct Settings { bool faranta{}, logging{}; };
++
++struct Context {
++    explicit Context(const CabbirdHostApiV1* host) : text(host) {}
++    Localizer text;
++    ConfigStore config;
++    const CabbirdCoreServiceV1* core{};
++    const CabbirdIl2CppServiceV1* il2cpp{};
++    const CabbirdWindowServiceV1* windows{};
++    CabbirdGenerationHandleV1 window{};
++    std::string module;                 // read once in Load, immutable afterwards
++    LuaBridge lua;                      // Game-owned
++    bool installed{};                   // Game-owned
++    bool ticked{};                      // Game-owned: the module was ticked on the last update
++    Clock::time_point retryInstall{};   // Game-owned
++    std::string lastFailure;            // Game-owned, suppresses repeated identical warnings
++    std::atomic_bool running{};
++    std::atomic_bool developer{};       // published by Draw; logging runs only in developer mode
++    std::atomic_bool failed{};          // the Lua module could not be installed or ticked
++    std::mutex mutex;                   // guards settings
++    Settings settings;
++};
++
++void Log(Context& c, std::uint32_t level, std::string_view message) noexcept {
++    try {
++        if (c.core && c.core->log)
++            c.core->log(c.core->user, level, StringView(std::string("EasyRotation: ").append(message)));
++    } catch (...) {}
++}
++
++// fresh: the module was not ticked on the last update, so it drops the state it remembers.
++std::string TickChunk(bool enabled, bool logging, bool fresh) {
++    std::string chunk = "local m = rawget(_G, \"CabbirdEasyRotation\") if not m then return \"missing\" end return m.tick(";
++    chunk += enabled ? "true," : "false,";
++    chunk += logging ? "true,{" : "false,{";
++    if (enabled) {
++        const auto skill = std::to_string(kFaranta.skill);
++        chunk += "[" + std::to_string(kFaranta.hero) + "]={entry={" + skill + ",0},";
++        for (std::int32_t hit = 0; hit < kFaranta.hits; ++hit)
++            chunk += "[\"" + skill + "#" + std::to_string(hit) + "\"]=true,";
++        chunk += "},";
++    }
++    return chunk + (fresh ? "},true)" : "},false)");
++}
++
++void Fail(Context& c, std::string message, bool visible) {
++    if (message != c.lastFailure) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, message);
++    c.lastFailure = std::move(message);
++    if (visible) c.failed.store(true);
++}
++
++struct Tick { Context& context; bool enabled, logging; };
++
++CabbirdStatusV1 CABBIRD_CALL GameWork(void* raw, const CabbirdIl2CppApiV1* api) noexcept {
++    auto& tick = *static_cast<Tick*>(raw);
++    auto& c = tick.context;
++    try {
++        if (!api || api->struct_size < sizeof(*api) || api->api_version != 1) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
++        const LuaRuntime runtime(*api);
++        std::string error;
++        std::vector<std::string> values;
++        if (!c.lua.Bind(runtime, error) || !c.lua.Started(runtime, error)) {
++            Fail(c, error.empty() ? "the game Lua VM has not started" : error, false);
++            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
++        }
++        const bool fresh = !c.ticked;
++        c.ticked = false;
++        const auto now = Clock::now();
++        if (!c.installed) {
++            if (now < c.retryInstall) return Ok();
++            c.retryInstall = now + kInstallRetry;
++            if (!c.lua.Evaluate(runtime, c.module, values, error) || values.empty() || values.front() != "installed") {
++                Fail(c, "module install failed: " + (error.empty() ? std::string("unexpected result") : error), true);
++                return Status(CABBIRD_STATUS_V1_FAILED);
++            }
++            c.installed = true;
++            Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "Lua module installed");
++        }
++        if (!c.lua.Evaluate(runtime, TickChunk(tick.enabled, tick.logging, fresh), values, error)) {
++            // Reinstalling resets the module; retrying a faulting tick every frame would only repeat it.
++            c.installed = false;
++            Fail(c, "tick failed: " + error, true);
++            return Status(CABBIRD_STATUS_V1_FAILED);
++        }
++        if (values.size() == 1 && values.front() == "missing") {
++            c.installed = false;  // The game restarted its Lua VM.
++            c.retryInstall = now;
++            return Ok();
++        }
++        if (values.size() != 2) {
++            Fail(c, "tick returned " + std::to_string(values.size()) + " values", true);
++            return Status(CABBIRD_STATUS_V1_FAILED);
++        }
++        for (std::string_view lines = values[1]; !lines.empty();) {
++            const auto end = lines.find('\n');
++            if (end) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, lines.substr(0, end));
++            if (end == lines.npos) break;
++            lines.remove_prefix(end + 1);
++        }
++        c.ticked = true;
++        c.lastFailure.clear();
++        c.failed.store(false);
++        return Ok();
++    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
++}
++
++void CABBIRD_CALL Update(void* raw, double) noexcept {
++    auto& c = *static_cast<Context*>(raw);
++    try {
++        Settings settings;
++        { std::scoped_lock lock(c.mutex); settings = c.settings; }
++        Tick tick{c, settings.faranta, settings.logging && c.developer.load()};
++        if (c.running.load() && (tick.enabled || tick.logging)) static_cast<void>(c.il2cpp->with_runtime(c.il2cpp->user, GameWork, &tick));
++        else c.ticked = false;
++    } catch (...) { Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "update failed"); }
++}
++
++void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
++    auto& c = *static_cast<Context*>(raw);
++    try {
++        if (!ui || ui->struct_size < sizeof(*ui) || !ui->checkbox || !ui->text) return;
++        const bool developer = ui->developer_mode_enabled && ui->developer_mode_enabled(ui->user) != 0;
++        c.developer.store(developer);
++        const WindowFrame frame(c.windows, c.window);
++        if (!frame) return;
++        Settings settings;
++        { std::scoped_lock lock(c.mutex); settings = c.settings; }
++        bool changed = false;
++        int faranta = settings.faranta ? 1 : 0, logging = settings.logging ? 1 : 0;
++        if (ui->checkbox(ui->user, StringView(c.text.Text("toggle.faranta", "Faranta - Normal attacks always follow up")),
++                &faranta)) {
++            settings.faranta = faranta != 0;
++            changed = true;
++        }
++        if (developer && ui->checkbox(ui->user, StringView(c.text.Text("toggle.logging", "Log skill state")), &logging)) {
++            settings.logging = logging != 0;
++            changed = true;
++        }
++        if (c.failed.load()) ui->text(ui->user, StringView(c.text.Text("error.lua", "Lua module failed, see the runtime log")));
++        if (changed) {
++            std::scoped_lock lock(c.mutex);
++            c.settings = settings;
++            c.config.Queue(Json{{"faranta", settings.faranta}, {"logging", settings.logging}});
++        }
++    } catch (...) { Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "draw failed"); }
++}
++
++CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
++    if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
++    *output = nullptr;
++    try {
++        auto c = std::make_unique<Context>(host);
++        c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
++        c->il2cpp = Query<CabbirdIl2CppServiceV1>(host, CABBIRD_IL2CPP_SERVICE_V1_ID);
++        c->windows = Query<CabbirdWindowServiceV1>(host, CABBIRD_WINDOW_SERVICE_V1_ID);
++        if (!c->core || !c->core->log || !c->core->plugin_directory || !c->il2cpp || !c->il2cpp->with_runtime ||
++            !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->begin ||
++            !c->windows->end) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
++        std::size_t size{};
++        auto status = c->core->plugin_directory(c->core->user, nullptr, &size);
++        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) return status;
++        std::string directory(size, '\0');
++        status = c->core->plugin_directory(c->core->user, directory.data(), &size);
++        if (!Succeeded(status)) return status;
++        while (!directory.empty() && directory.back() == '\0') directory.pop_back();
++        const auto path = std::filesystem::path(std::u8string_view(
++            reinterpret_cast<const char8_t*>(directory.data()), directory.size())) / "assets" / "easy_rotation.lua";
++        std::ifstream file(path, std::ios::binary);
++        if (file.is_open()) c->module.assign(std::istreambuf_iterator<char>(file), {});
++        if (c->module.empty() || c->module.size() > kMaximumModule) {
++            const auto shown = path.u8string();
++            Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_ERROR, "cannot read the Lua module: " +
++                std::string(reinterpret_cast<const char*>(shown.data()), shown.size()));
++            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
++        }
++        status = c->config.Bind(host, "easy-rotation-settings", ObjectSchema({
++            {"faranta", {{"type", "boolean"}}},
++            {"logging", {{"type", "boolean"}}}}));
++        if (!Succeeded(status)) return status;
++        try {
++            if (const auto saved = c->config.Read())
++                c->settings = {saved->at("faranta").get<bool>(), saved->at("logging").get<bool>()};
++        } catch (...) {}
++        *output = c.release();
++        return Ok();
++    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
++}
++
++CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
++    try {
++        auto& c = *static_cast<Context*>(raw);
++        const auto title = c.text.Text("window.title", "Easy Rotation");
++        CabbirdWindowSpecV1 spec{sizeof(spec)};
++        spec.id = StringView("easy-rotation"); spec.title = StringView(title);
++        spec.initial_width = 360; spec.initial_height = 140;
++        spec.minimum_width = 100; spec.minimum_height = 60;
++        spec.maximum_width = 8192; spec.maximum_height = 8192;
++        const auto result = c.windows->register_window(c.windows->user, &spec, &c.window);
++        if (Succeeded(result)) c.running.store(true);
++        return result;
++    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
++}
++
++CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
++    try {
++        auto& c = *static_cast<Context*>(raw);
++        c.running.store(false);
++        const bool saved = c.config.Stop();
++        if (c.window.id) {
++            const auto result = c.windows->release_window(c.windows->user, c.window);
++            if (!Succeeded(result) && result.code != CABBIRD_STATUS_V1_NOT_FOUND) return result;
++            c.window = {};
++        }
++        return saved ? Ok() : Status(CABBIRD_STATUS_V1_FAILED);
++    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
++}
++
++void CABBIRD_CALL Unload(void* raw) noexcept { try { delete static_cast<Context*>(raw); } catch (...) {} }
++} // namespace
++
++CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* descriptor) {
++    if (!descriptor || descriptor->struct_size < sizeof(*descriptor) || descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
++        return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
++    *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
++        StringView("cabbird.easy-rotation"), StringView("Easy Rotation"), StringView("Cabbird / Compeador"),
++        StringView("1.0.0"), Load, Start, Stop, Unload, Update, Draw};
++    return Ok();
++}
