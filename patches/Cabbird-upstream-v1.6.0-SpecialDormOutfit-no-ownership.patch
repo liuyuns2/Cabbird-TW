@@ -1,0 +1,244 @@
+diff --git a/README.md b/README.md
+index bf46db1..d09d48f 100644
+--- a/README.md
++++ b/README.md
+@@ -64,7 +64,7 @@
+ | **Buff 管理** | 按名称与目标选择原生 Buff，收藏、查看剩余时间并按需停用 |
+ | **试用奇波** | 本地奇波试用、属性与因子、皮肤、预设、编队和骑乘 |
+ | **外观与角色试用** | 本地衣柜、角色和奇波皮肤、宿舍外观，以及角色试用与等级、突破、星级、品阶 |
+-| **特殊宿舍服装** | 小玉与米砂已拥有的专属宿舍造型、骨骼适配、衣物贴合与分部位实时不透明度 |
++| **特殊宿舍服装** | 小玉与米砂专属宿舍造型、骨骼适配、衣物贴合与分部位实时不透明度 |
+ | **奇波家园** | 背包、种子、建筑与奇波资料导出，按规则筛选并确认分批放生结果 |
+ | **家园自动化** | 浇水、收获、补种、牧场收取、建筑与中心奖励，石磨按目标或黑白名单加工作物 |
+ | **自动购买** | 从家园与尤尼 NPC 商店购买勾选的商品，按库存与保留余额逐项购买 |
+diff --git a/docs/user-guide/built-in-plugins.md b/docs/user-guide/built-in-plugins.md
+index f933a23..e5b5736 100644
+--- a/docs/user-guide/built-in-plugins.md
++++ b/docs/user-guide/built-in-plugins.md
+@@ -36,7 +36,7 @@
+ | Buff 管理（Buff Tools） | `carolbicsi.buff-tools` | CarolBicsi | 原生 Buff 筛选、收藏、应用与停用 |
+ | 试用奇波（Trial Kibo） | `wz.trial-kibo` | W//Z | 本地试用奇波、属性、因子、皮肤、预设、编队与骑乘 |
+ | 外观与角色试用（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
+-| 特殊宿舍服装（SpecialDormOutfit） | `cabbird.special-dorm-outfit` | Lazarites | 小玉与米砂已拥有的专属宿舍造型、衣物贴合、原生骨骼动态及分部位不透明度 |
++| 特殊宿舍服装（SpecialDormOutfit） | `cabbird.special-dorm-outfit` | Lazarites | 小玉与米砂专属宿舍造型、衣物贴合、原生骨骼动态及分部位不透明度 |
+ | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 背包、种子、建筑与奇波资料导出，筛选并确认分批放生 |
+ | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird | 按规则放生仓库奇波，并导出包裹、家园与奇波数据 |
+ | 家园自动化（Home Automation） | `cabbird.home-automation` | Cabbird / Sakuya | 浇水、收获、补种、牧场与家园奖励，石磨加工作物，孵蛋、烹饪与制作商品 |
+@@ -657,6 +657,6 @@ BOSS 按 `EEntityType.KiBoBoss` 判定，变体读取 `MonsterData.SpecialTypePa
+ 
+ 上游已停用 `cabbird.dorm-outfit`（宿舍外观外穿）和 `cabbird.appearance-tools`（外观与角色试用）；本整合版保留这两个插件，照常构建和发布，宿主也不拒绝加载。
+ `cabbird.combat-tools` 最低为 1.2.0，`cabbird.damage-replay` 与
+-`cabbird.special-dorm-outfit` 最低为 1.1.0。
++`cabbird.special-dorm-outfit` 最低为 1.1.0（本整合版的 1.1.0 不检查是否已拥有造型）。
+ 限制由宿主同时检查包 manifest 和 DLL 描述符，包版本与 DLL 版本必须一致，适用于首次加载与热重载。
+ 修改 manifest 版本或插件目录名不会使旧 DLL 获准加载。
+diff --git a/plugins/SpecialDormOutfit/README.md b/plugins/SpecialDormOutfit/README.md
+index d095349..30f814c 100644
+--- a/plugins/SpecialDormOutfit/README.md
++++ b/plugins/SpecialDormOutfit/README.md
+@@ -9,7 +9,7 @@
+ ## 使用
+ 
+ 1. 將完整插件包放到 `Cabbird/plugins/SpecialDormOutfit/`，在插件管理頁啟用
+-2. 在遊戲宿舍確認已擁有對應造型，插件確認背包中對應睡衣物品數量大於零、且物品與睡衣模型匹配後，展開角色並勾選「是否應用」
++2. 展開「角色 — 專屬宿舍皮」，勾選「是否應用」
+ 3. 按最上方「套用／重建已選造型」，套用目前的角色選擇與全局設定
+ 4. 已套用造型的不透明度與本地膚色覆蓋即時更新，無須再次按套用
+ 
+@@ -44,7 +44,7 @@
+ 
+ 方法和欄位由 IL2CPP 名稱、型別與尺寸校驗，不使用固定 RVA 或遊戲欄位偏移，沒有空白 Profile。`assets/` 只保留緊湊的分區、稀疏修補、骨骼映射與貼合規則，不含完整客戶端網格。按套用後由宿主 Worker 按角色解析為 C++ 結構並釋放 JSON DOM，未選角色不載入；所有造型停用後釋放快取。原生頂點、UV、蒙皮與 BlendShape 在建立造型時透過 Unity 公開 GPU 緩衝讀取，只用於當次私有網格建立；不寫回遊戲資產。模型操作僅在 Game 域執行
+ 
+-旋轉由 C++ 矩陣直接求得；貼身接觸重用固定的原生與 pinned 托管位置緩衝，不在每幀新建頂點陣列。正式路徑沒有 BakeMesh 探針，著色器屬性 ID 在建立材質時快取。場景角色搜尋間隔至少 1.5 秒，每 1.5 秒檢查宿舍造型擁有狀態；無法確認或失去擁有狀態時恢復原模型
++旋轉由 C++ 矩陣直接求得；貼身接觸重用固定的原生與 pinned 托管位置緩衝，不在每幀新建頂點陣列。正式路徑沒有 BakeMesh 探針，著色器屬性 ID 在建立材質時快取。場景角色搜尋間隔至少 1.5 秒，沒有套用造型時不輪詢
+ 
+ 清理對各個角色、子系統及原生資源逐項隔離例外；恢復失敗保留所有權供宿主隔離／重試，不會因前項失敗跳過其餘資源
+ 
+@@ -55,7 +55,7 @@
+ > [!IMPORTANT]
+ > 本插件使用 `UpdateSource.RunAfterLateUpdate`。BetterPose 與 CharacterScale 的「相機隨模型後退」也使用此入口，宿主只允許一個所有者，不能保證同時運作。入口被占用時本插件會記錄錯誤並保留原模型，不會覆蓋其他插件的 Hook
+ 
+-DormOutfit 已歸檔、AppearanceTools 已移除，新宿主拒絕載入其舊包。不要讓其他模型替換插件同時接管相同角色。舊 XiaoyuSpecialOutfit 和本插件不能同時套用小玉；本插件不會修改其他插件的設定或程式
++不要讓 DormOutfit、AppearanceTools 或其他模型替換插件同時接管相同角色。舊 XiaoyuSpecialOutfit 和本插件不能同時套用小玉；本插件不會修改其他插件的設定或程式
+ 
+ 造型資源由遊戲原生模型池載入，客戶端需具備對應資源；本插件不提供資源下載、帳號購買狀態或伺服器權益變更。遊戲更新改動模型結構、網格數量或方法形狀後需重新適配
+ 
+diff --git a/plugins/SpecialDormOutfit/locales/zh-CN.json b/plugins/SpecialDormOutfit/locales/zh-CN.json
+index 0731d47..b78f179 100644
+--- a/plugins/SpecialDormOutfit/locales/zh-CN.json
++++ b/plugins/SpecialDormOutfit/locales/zh-CN.json
+@@ -21,7 +21,6 @@
+     "opacity.underwear": "内裤不透明度",
+     "opacity.stockings": "丝袜不透明度",
+     "troubleshooting.title": "疑难排解",
+-    "troubleshooting.help": "如发现建模有扭曲、异常等问题，请先停用对应造型，请于 Cabbird DC 群组联系 DC/@1yuz3._，并附上启动器所在文件夹下的 Cabbird\\logs\\cabbird-runtime.jsonl",
+-    "outfit.requires-owned": "请先在游戏宿舍中确认拥有该皮肤"
++    "troubleshooting.help": "如发现建模有扭曲、异常等问题，请先尝试关闭 DormOutfit，如仍有异常或出现未知报错，请于 Cabbird DC 群组联系 DC/@1yuz3._，并附上启动器所在文件夹下的 Cabbird\\logs\\cabbird-runtime.jsonl"
+   }
+ }
+diff --git a/plugins/SpecialDormOutfit/locales/zh-TW.json b/plugins/SpecialDormOutfit/locales/zh-TW.json
+index 96d82e9..fdbaff1 100644
+--- a/plugins/SpecialDormOutfit/locales/zh-TW.json
++++ b/plugins/SpecialDormOutfit/locales/zh-TW.json
+@@ -21,7 +21,6 @@
+     "opacity.underwear": "內褲不透明度",
+     "opacity.stockings": "絲襪不透明度",
+     "troubleshooting.title": "疑難排解",
+-    "troubleshooting.help": "如發現模型有扭曲、異常等問題，請先停用對應造型；如仍有異常，請於 Cabbird DC 群組聯絡 DC/@1yuz3._，並附上啟動器所在資料夾下的 Cabbird\\logs\\cabbird-runtime.jsonl",
+-    "outfit.requires-owned": "請先在遊戲宿舍確認已擁有這個造型"
++    "troubleshooting.help": "如發現模型有扭曲、異常等問題，請先嘗試關閉 DormOutfit，如仍有異常或出現不明錯誤訊息，請於 Cabbird DC 群組聯絡 DC/@1yuz3._，並附上啟動器所在資料夾下的 Cabbird\\logs\\cabbird-runtime.jsonl"
+   }
+ }
+diff --git a/plugins/SpecialDormOutfit/manifest.json b/plugins/SpecialDormOutfit/manifest.json
+index d0957c0..ba3816a 100644
+--- a/plugins/SpecialDormOutfit/manifest.json
++++ b/plugins/SpecialDormOutfit/manifest.json
+@@ -5,7 +5,7 @@
+   "author": "Lazarites",
+   "license": "AGPL-3.0-only",
+   "version": "1.1.0",
+-  "description": "Owned special dorm outfits with world animation, cloth fitting, independent opacity and rigid accessories.",
++  "description": "Selected special dorm outfits with world animation, cloth fitting, independent opacity and rigid accessories.",
+   "entry": "plugin.dll",
+   "api": {
+     "major": 1,
+diff --git a/plugins/SpecialDormOutfit/plugin.cpp b/plugins/SpecialDormOutfit/plugin.cpp
+index e5c78c0..113769a 100644
+--- a/plugins/SpecialDormOutfit/plugin.cpp
++++ b/plugins/SpecialDormOutfit/plugin.cpp
+@@ -38,12 +38,11 @@ struct UiEdits {
+ struct UiStatus {std::array<char,4096> error{},detail{};};
+ struct Context{
+  explicit Context(const CabbirdHostApiV1* host):text(host){}Localizer text;ConfigStore config;
+- std::atomic<std::uint64_t> ownedOutfits{};
+  std::vector<Outfit> outfits;special_dorm::DisplayRetarget retarget;special_dorm::MeshPartitions partitions;special_dorm::OpacitySupport opacity;
+  std::map<int,std::unique_ptr<special_dorm::SkinToneSupport>> skins;std::map<int,std::unique_ptr<ProfileJob>> profiles;native::Cache metadata;
+  special_dorm::ManagedRef localPlayer;std::vector<InterfaceSource> interfaces;Clock::time_point nextInterfaceScan{};const CabbirdSchedulerServiceV1* scheduler{};
+  const CabbirdCoreServiceV1* core{};const CabbirdIl2CppServiceV2* il2cpp{};const CabbirdUnityPlayerServiceV1* player{};const CabbirdWindowServiceV1* windows{};const CabbirdGameLifecycleServiceV1* lifecycle{};
+- CabbirdGenerationHandleV1 window{},cleanup{};std::atomic_bool running{},armed{},dirty{},rebuild{},appearanceDirty{};
++ CabbirdGenerationHandleV1 window{},cleanup{};std::atomic_bool running{},armed{},dirty{},rebuild{},appearanceDirty{};bool worldReady{};
+  // settings / labels / expansion belong to Render; requested / applied belong to Game.
+  Settings settings,requested,applied;
+  std::vector<UiLabels> labels;std::vector<unsigned char> expanded;
+@@ -75,32 +74,11 @@ int Int(special_dorm::Runtime& r, Object* object, const char* getter) {
+ }
+ 
+ 
+-// Resolve each special model from the game's dorm item mapping, then ask the
+-// synchronized inventory about that exact item, as the native pajama selector does. No asset presence
+-// or saved plugin setting is evidence of ownership.
+-std::vector<HeroRow> ReadSelected(special_dorm::Runtime& r,Context& c,const Settings& settings){
+- auto* players=r.Invoke(r.Method(kWorld,"get_playerMgr","Azur.Gameplay.PlayerModule.PlayerManager",{},true));
+- auto* mine=players?Call(r,players,"get_myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData"):nullptr;
+- native::Require(mine,"Player data is not ready");
+- auto* bag=r.Invoke(r.Method(kWorld,"get_BagMgr","Azur.Gameplay.PlayerModule.BagManager",{},true));
+- if(!bag||!r.Read<bool>(bag,"isInit","System.Boolean")){c.ownedOutfits.store(0,std::memory_order_release);return {};}
+- auto* store=r.Read<Object*>(mine,"heroData","Azur.Gameplay.PlayerModule.HeroStore");
+- auto* all=Call(r,store,"GetAllHero","System.Collections.Generic.Dictionary<System.UInt64,Azur.Gameplay.PlayerModule.HeroData>");
+- std::map<int,int> selected;std::uint64_t owned{};
+- for(std::size_t i=0;i<c.outfits.size();++i){const auto& outfit=c.outfits[i];auto* scene=Row(r,"TDHomeDormScene",outfit.hero);if(!scene)continue;
+-  auto* spawners=Call(r,scene,"get_PajamasItemId2SpawnerIdDic","System.Collections.ObjectModel.ReadOnlyDictionary<System.Int32,System.Int32>");
+-  for(auto* key:r.Keys(spawners,64)){auto item=r.Value<std::int32_t>(key);if(item<=0)continue;
+-   auto spawner=r.Value<std::int32_t>(Call(r,spawners,"get_Item","System.Int32",{"System.Int32"},{&item}));
+-   if(Int(r,Row(r,"TDWorldSpawner",spawner),"get_resourceId")!=outfit.unit)continue;
+-   if(r.Value<std::int32_t>(Call(r,bag,"getItemNumByItemId","System.Int32",{"System.Int32"},{&item}))<=0)continue;
+-   owned|=std::uint64_t{1}<<i;
+-   auto look=settings.looks.find(outfit.key);
+-   if(settings.enabled&&look!=settings.looks.end()&&look->second.enabled)selected[outfit.hero]=outfit.unit;
+-   break;
+-  }
+- }
+- c.ownedOutfits.store(owned,std::memory_order_release);
+- std::vector<HeroRow> rows;
++std::vector<HeroRow> ReadSelected(special_dorm::Runtime& r,const Context& c,const Settings& settings){
++ std::map<int,int> selected;for(const auto& outfit:c.outfits){auto it=settings.looks.find(outfit.key);if(it!=settings.looks.end()&&it->second.enabled)selected[outfit.hero]=outfit.unit;}
++ if(!settings.enabled||selected.empty())return {};
++ auto* players=r.Invoke(r.Method(kWorld,"get_playerMgr","Azur.Gameplay.PlayerModule.PlayerManager",{},true));auto* mine=players?Call(r,players,"get_myPlayerData","Azur.Gameplay.PlayerModule.MyPlayerData"):nullptr;native::Require(mine,"Player data is not ready");
++ auto* store=r.Read<Object*>(mine,"heroData","Azur.Gameplay.PlayerModule.HeroStore");auto* all=Call(r,store,"GetAllHero","System.Collections.Generic.Dictionary<System.UInt64,Azur.Gameplay.PlayerModule.HeroData>");std::vector<HeroRow> rows;
+  for(auto* hero:r.Items(Call(r,all,"get_Values","@ref"),256)){int id=r.Read<int>(hero,"configId","System.Int32");auto target=selected.find(id);if(target==selected.end())continue;
+   auto clothing=r.Read<int>(hero,"clothingId","System.Int32");auto* data=r.Invoke(r.Method(std::string(kTable)+"TDHeroClothingTable","GetHeroClothingData",std::string(kTable)+"TDHeroClothing",{"System.Int32"},true),nullptr,{&clothing});int unit=Int(r,data,"get_unitId");if(unit>0&&unit!=target->second)rows.push_back({id,unit,target->second});
+  }return rows;
+@@ -286,8 +264,7 @@ void CABBIRD_CALL LoadOutfitRules(void* raw,CabbirdGenerationHandleV1)noexcept{
+  }catch(const std::exception& e){job.error=e.what();job.phase.store(3,std::memory_order_release);}catch(...){job.error="Outfit rules could not be loaded";job.phase.store(3,std::memory_order_release);}
+ }
+ bool EnsureProfiles(Context& c){bool ready=true;if(!c.applied.enabled)return true;
+- const auto owned=c.ownedOutfits.load(std::memory_order_acquire);
+- for(std::size_t i=0;i<c.outfits.size();++i){if(!(owned&(std::uint64_t{1}<<i)))continue;const auto& outfit=c.outfits[i];auto look=c.applied.looks.find(outfit.key);if(look==c.applied.looks.end()||!look->second.enabled)continue;auto& job=*c.profiles.at(outfit.unit);int phase=job.phase.load(std::memory_order_acquire);
++ for(const auto& outfit:c.outfits){auto look=c.applied.looks.find(outfit.key);if(look==c.applied.looks.end()||!look->second.enabled)continue;auto& job=*c.profiles.at(outfit.unit);int phase=job.phase.load(std::memory_order_acquire);
+   if(phase==0){job.phase.store(1,std::memory_order_release);CabbirdGenerationHandleV1 task{};auto status=c.scheduler->schedule(c.scheduler->user,0,LoadOutfitRules,&job,&task);if(!Succeeded(status)||!task.id){job.phase.store(0,std::memory_order_release);Fail(c,"Could not schedule outfit rule loading");}ready=false;}
+   else if(phase==1)ready=false;
+   else if(phase==3){Fail(c,job.error);ready=false;}
+@@ -304,27 +281,18 @@ void DropInactiveProfiles(Context& c){
+ CabbirdStatusV1 CABBIRD_CALL AppearanceWork(void* raw,const CabbirdIl2CppApiV2* api)noexcept{
+  auto& c=*static_cast<Context*>(raw);try{native::Require(api,"Game runtime unavailable");special_dorm::Runtime r(*api,&c.metadata,c.il2cpp);const auto& settings=c.applied;ApplyAppearance(c,r,settings);Snapshot(c);return Ok();}catch(const std::exception& e){Fail(c,e.what());return Status(CABBIRD_STATUS_V1_FAILED);}catch(...){return Status(CABBIRD_STATUS_V1_FAILED);}
+ }
+-CabbirdStatusV1 CABBIRD_CALL Work(void* raw,const CabbirdIl2CppApiV2* api)noexcept{
+- auto& c=*static_cast<Context*>(raw);
+- const auto clearUnverified=[&]{
+-  c.ownedOutfits.store(0,std::memory_order_release);
+-  if(!api)return;
+-  try{special_dorm::Runtime r(*api,&c.metadata,c.il2cpp);special_dorm::CleanupBatch cleanup;
+-   cleanup.Step([&]{ClearAppearance(c,r);});cleanup.Step([&]{c.retarget.Clear(r);});cleanup.Finish();
+-  }catch(...){Log(c,CABBIRD_CORE_LOG_LEVEL_V1_WARNING,"Outfit ownership failure requires display cleanup retry");}
+- };
+- try{
+-  native::Require(api,"Game runtime unavailable");special_dorm::Runtime r(*api,&c.metadata,c.il2cpp);const auto& settings=c.applied;
+-  if(c.rebuild.exchange(false)){special_dorm::CleanupBatch cleanup;cleanup.Step([&]{ClearAppearance(c,r);});cleanup.Step([&]{c.retarget.Clear(r);});cleanup.Finish();c.interfaces.clear();c.nextInterfaceScan={};}
+-  auto rows=ReadSelected(r,c,settings);if(!c.armed.load()){if(!c.error.empty()){c.error.clear();PublishStatus(c);}return Ok();}
+-  if(!EnsureProfiles(c)){special_dorm::CleanupBatch cleanup;cleanup.Step([&]{ClearAppearance(c,r);});cleanup.Step([&]{c.retarget.Clear(r);});cleanup.Finish();return Ok();}
+-  auto wanted=FindSources(r,c,settings,rows,c.retarget.OwnedAvatars(r));c.retarget.inertiaEnabled=settings.inertiaEnabled;c.retarget.Reconcile(r,wanted);c.retarget.Tick(r);
+-  ApplyAppearance(c,r,settings);if(!settings.enabled)DropInactiveProfiles(c);if(!c.error.empty()){c.error.clear();PublishStatus(c);}Snapshot(c);return Ok();
+- }catch(const std::exception& ex){clearUnverified();Fail(c,ex.what());return Status(CABBIRD_STATUS_V1_UNAVAILABLE);}
+- catch(...){clearUnverified();Fail(c,"Special dorm display update failed");return Status(CABBIRD_STATUS_V1_FAILED);}
+-}
++CabbirdStatusV1 CABBIRD_CALL Work(void* raw,const CabbirdIl2CppApiV2* api)noexcept{auto& c=*static_cast<Context*>(raw);try{
++ native::Require(api,"Game runtime unavailable");special_dorm::Runtime r(*api,&c.metadata,c.il2cpp);const auto& settings=c.applied;
++ if(c.rebuild.exchange(false)){special_dorm::CleanupBatch cleanup;cleanup.Step([&]{ClearAppearance(c,r);});cleanup.Step([&]{c.retarget.Clear(r);});cleanup.Finish();c.interfaces.clear();c.nextInterfaceScan={};}
++ auto rows=ReadSelected(r,c,settings);auto wanted=FindSources(r,c,settings,rows,c.retarget.OwnedAvatars(r));c.retarget.inertiaEnabled=settings.inertiaEnabled;c.retarget.Reconcile(r,wanted);c.retarget.Tick(r);
++ ApplyAppearance(c,r,settings);if(!settings.enabled)DropInactiveProfiles(c);if(!c.error.empty()){c.error.clear();PublishStatus(c);}Snapshot(c);return Ok();
++ }catch(const std::exception& ex){Fail(c,ex.what());return Status(CABBIRD_STATUS_V1_UNAVAILABLE);}catch(...){Fail(c,"Special dorm display update failed");return Status(CABBIRD_STATUS_V1_FAILED);}}
+ void CABBIRD_CALL Update(void* raw,double)noexcept{auto& c=*static_cast<Context*>(raw);try{
+- if(!c.running.load())return;ConsumeEdits(c);
++ if(!c.running.load())return;ConsumeEdits(c);if(!c.armed.load())return;
++ const bool selected=c.applied.enabled&&std::any_of(c.applied.looks.begin(),c.applied.looks.end(),[](const auto& look){return look.second.enabled;});
++ if(!selected&&!c.rebuild.load()&&!c.retarget.Count()){c.appearanceDirty.store(false);DropInactiveProfiles(c);return;}
++ if(!c.worldReady){if(PlayerValid(ReadPlayer(c.player)))c.worldReady=true;else if(!c.applied.interfaceModels)return;}
++ if(!EnsureProfiles(c))return;
+  if(c.appearanceDirty.exchange(false)&&!(c.rebuild.load()&&c.dirty.load())&&c.retarget.Count())static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,AppearanceWork,&c));
+  auto now=Clock::now();if(!c.dirty.exchange(false)&&!c.retarget.BindingDirty()&&now<c.next)return;c.next=now+std::chrono::milliseconds(c.retarget.Pending()?100:1500);
+  static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user,Work,&c));
+@@ -354,15 +322,10 @@ void CABBIRD_CALL Draw(void* raw,const CabbirdUiServiceV1* ui)noexcept{auto& c=*
+   if(ui->checkbox(ui->user,StringView(c.globalLabels[2]),&interfaces)){settings.interfaceModels=interfaces!=0;changed=true;}
+   if(ui->checkbox(ui->user,StringView(c.globalLabels[3]),&inertia)){settings.inertiaEnabled=inertia!=0;changed=true;}
+  }
+- const auto owned=c.ownedOutfits.load(std::memory_order_acquire);
+  for(std::size_t i=0;i<c.outfits.size();++i){const auto& outfit=c.outfits[i];const auto& labels=c.labels[i];
+   c.expanded[i]=Section(ui,labels.section,c.expanded[i]!=0)?1:0;
+   if(!c.expanded[i])continue;
+-  auto& selected=settings.looks.at(outfit.key);
+-  if(!(owned&(std::uint64_t{1}<<i))){
+-   ui->text(ui->user,StringView(c.text.Text("outfit.requires-owned","Verify ownership of this outfit in the in-game dorm first")));continue;
+-  }
+-  int enabled=selected.enabled;
++  auto& selected=settings.looks.at(outfit.key);int enabled=selected.enabled;
+   if(ui->checkbox(ui->user,StringView(labels.enabled),&enabled)){selected.enabled=enabled!=0;changed=true;}
+   for(int group:outfit.groups){float value=selected.opacity[group];if(ui->slider_float(ui->user,StringView(labels.opacity[group]),&value,0,100)){selected.opacity[group]=std::clamp(value,0.f,100.f);changed=true;}}
+   int tone=selected.skinTone;if(ui->checkbox(ui->user,StringView(labels.tone),&tone)){selected.skinTone=tone!=0;changed=true;}
+@@ -385,7 +348,7 @@ void PrepareUi(Context& c){
+  auto titles=[](const std::string& label,const std::string& id){return std::array<std::string,2>{label+"  \xE2\x96\xB8###"+id,label+"  \xE2\x96\xBE###"+id};};
+  c.globalTitles=titles(c.text.Text("global.title","Global settings"),"special-global");
+  c.troubleshootingTitles=titles(c.text.Text("troubleshooting.title","Troubleshooting"),"special-troubleshooting");
+- c.troubleshootingText=c.text.Text("troubleshooting.help","If models appear distorted or abnormal, disable the affected outfit and contact DC/@1yuz3._ in the Cabbird Discord server and attach Cabbird\\logs\\cabbird-runtime.jsonl from the launcher directory.");
++ c.troubleshootingText=c.text.Text("troubleshooting.help","If models appear distorted or abnormal, first try disabling DormOutfit. If the issue persists or an unknown error occurs, contact DC/@1yuz3._ in the Cabbird Discord server and attach Cabbird\\logs\\cabbird-runtime.jsonl from the launcher directory.");
+  c.globalLabels={c.text.Text("action.apply","Apply / rebuild selected outfits"),c.text.Text("global.enabled","Enable special dorm outfits"),c.text.Text("global.interfaces","Include character UI / PV models"),c.text.Text("global.inertia","Garment inertia and external motion")};
+  const char* keys[]{"opacity.sleeves","opacity.coat","opacity.underwear","opacity.stockings"};
+  const char* labels[]{"Lace sleeves opacity","Outer outfit and decorations opacity","Underwear opacity","Stockings opacity"};
+@@ -411,7 +374,7 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host,void** output)noe
+   }const auto player=ReadPlayer(context->player);return PlayerValid(player)?player.entity_id:std::uint64_t{0};
+  };c->retarget.beforeRelease=[context](special_dorm::Runtime& r){ClearAppearance(*context,r);};c->retarget.log=logger;c->partitions.log=logger;c->retarget.afterPose=[context](special_dorm::Runtime& r){for(auto& [id,skin]:context->skins)skin->Refresh(r);context->partitions.AfterPose(r);Snapshot(*context);};
+  std::size_t size{};auto status=c->core->plugin_directory(c->core->user,nullptr,&size);if(!Succeeded(status)&&status.code!=CABBIRD_STATUS_V1_BUFFER_TOO_SMALL)return status;std::string directory(size,'\0');status=c->core->plugin_directory(c->core->user,directory.data(),&size);if(!Succeeded(status))return status;while(!directory.empty()&&directory.back()=='\0')directory.pop_back();auto assets=std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(directory.data()),directory.size()))/"assets";
+- auto read=[&](const std::string& file){std::ifstream input(assets/file);native::Require(bool(input),"Outfit data unavailable: "+file);return Json::parse(input);};auto roster=read("outfits.json");std::set<int> heroes,units;native::Require(!roster.at("outfits").empty()&&roster.at("outfits").size()<=64,"Invalid special outfit count");
++ auto read=[&](const std::string& file){std::ifstream input(assets/file);native::Require(bool(input),"Outfit data unavailable: "+file);return Json::parse(input);};auto roster=read("outfits.json");std::set<int> heroes,units;
+  for(const auto& row:roster.at("outfits")){Outfit outfit{row.at("key"),row.at("characterKey"),row.at("character"),row.at("outfitKey"),row.at("outfit"),row.at("hero"),row.at("unit"),row.at("groups").get<std::vector<int>>()};native::Require(heroes.insert(outfit.hero).second&&units.insert(outfit.unit).second,"Duplicate special outfit entry");for(int group:outfit.groups)native::Require(group>=0&&group<4,"Invalid outfit opacity group");
+   auto job=std::make_unique<ProfileJob>();job->unit=outfit.unit;job->garment=assets/row.at("garment").get<std::string>();job->partition=assets/row.at("partition").get<std::string>();job->skin=assets/row.at("skin").get<std::string>();c->profiles.emplace(outfit.unit,std::move(job));
+   c->opacity.rendererGroups[outfit.unit]=row.at("opacityGroups").get<std::map<std::string,int>>();c->outfits.push_back(std::move(outfit));
