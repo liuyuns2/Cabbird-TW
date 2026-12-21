@@ -1,0 +1,1770 @@
+// Sorts the player's accessories and soul essences by rule, then locks the good ones and smelts
+// or decomposes the rest at a configurable pace.
+//
+// The Game domain reads the bag in bounded steps and publishes an immutable view; the window only
+// reads that view and hands commands back through atomics. Requests go through the game's own
+// manager methods, each item is checked again right before its request, and a smelt counts only
+// once its items have left the bag.
+#include "cabbird/plugin_support/automation.hpp"
+#include "cabbird/plugin_support/spatial.hpp"
+#include "cabbird/sdk/localization.hpp"
+#include "cabbird/sdk/services/game_lifecycle.h"
+#include "equip_native.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include <windows.h>
+
+namespace {
+namespace sdk = cabbird::sdk;
+namespace native = cabbird::plugins::native;
+using namespace cabbird::plugins;
+using equiphelper::Block;
+using equiphelper::Guards;
+using equiphelper::Item;
+using equiphelper::Kind;
+using equiphelper::Rule;
+using equiphelper::game::Action;
+using sdk::Ok;
+using sdk::StringView;
+using sdk::Succeeded;
+
+constexpr std::string_view kId = "sakuya.equip-helper";
+constexpr std::string_view kSettingsId = "equip-helper-settings";
+constexpr std::size_t kScanStep = 150;     // items read per Game frame while scanning
+constexpr std::size_t kShownRows = 500;    // rows drawn per list; a smelt covers only these, a lock every match
+
+// Default particle selection: 700..706 on (green accessories), 707/708 off (gold-only light/dark).
+constexpr std::array<bool, equiphelper::kParticleCount> kDefaultParticles{true, true, true, true, true, true, true, false, false};
+
+struct Settings {
+    Rule accessoryLock, accessorySmelt, soulLock, soulSmelt;
+    Guards guards;
+    double lockDelay{0.8};
+    double smeltDelay{1.5};
+    double replyTimeout{12.0};
+    int smeltBatch{100};
+    // M2 green enhance. enhanceTarget is the +N level the game shows (3 or 5), which is the internal level.
+    int enhanceTarget{3};
+    std::array<bool, equiphelper::kParticleCount> enhanceParticles{kDefaultParticles};
+    std::array<int, equiphelper::kParticleCount> particleFloor{};   // per-particle reserve, default 0
+    int whiteReserve{0};    // 1600031 floor
+    int greenReserve{0};    // 1600032 floor
+    int uniReserve{0};
+    double upgradeDelay{0.8};
+    double upgradeTimeout{6.0};
+    bool operator==(const Settings&) const = default;
+};
+void to_json(Json& j, const Settings& s) {
+    j = Json{
+        {"accessoryLock", s.accessoryLock}, {"accessorySmelt", s.accessorySmelt},
+        {"soulLock", s.soulLock}, {"soulSmelt", s.soulSmelt}, {"guards", s.guards},
+        {"lockDelay", s.lockDelay}, {"smeltDelay", s.smeltDelay}, {"replyTimeout", s.replyTimeout},
+        {"smeltBatch", s.smeltBatch}, {"enhanceTarget", s.enhanceTarget},
+        {"enhanceParticles", s.enhanceParticles}, {"particleFloor", s.particleFloor},
+        {"whiteReserve", s.whiteReserve}, {"greenReserve", s.greenReserve}, {"uniReserve", s.uniReserve},
+        {"upgradeDelay", s.upgradeDelay}, {"upgradeTimeout", s.upgradeTimeout},
+    };
+}
+// M7: a hand-edited or older config whose fixed-length particle arrays are the wrong length must
+// fall back to the default for that one field, not throw and lose the whole Settings. Every other
+// field uses value()'s own default fallback.
+void from_json(const Json& j, Settings& s) {
+    const Settings def;
+    if (!j.is_object()) { s = def; return; }
+    s.accessoryLock = j.value("accessoryLock", def.accessoryLock);
+    s.accessorySmelt = j.value("accessorySmelt", def.accessorySmelt);
+    s.soulLock = j.value("soulLock", def.soulLock);
+    s.soulSmelt = j.value("soulSmelt", def.soulSmelt);
+    s.guards = j.value("guards", def.guards);
+    s.lockDelay = j.value("lockDelay", def.lockDelay);
+    s.smeltDelay = j.value("smeltDelay", def.smeltDelay);
+    s.replyTimeout = j.value("replyTimeout", def.replyTimeout);
+    s.smeltBatch = j.value("smeltBatch", def.smeltBatch);
+    s.enhanceTarget = j.value("enhanceTarget", def.enhanceTarget);
+    s.whiteReserve = j.value("whiteReserve", def.whiteReserve);
+    s.greenReserve = j.value("greenReserve", def.greenReserve);
+    s.uniReserve = j.value("uniReserve", def.uniReserve);
+    s.upgradeDelay = j.value("upgradeDelay", def.upgradeDelay);
+    s.upgradeTimeout = j.value("upgradeTimeout", def.upgradeTimeout);
+    const auto readArray = [&](const char* key, auto& out, const auto& fallback) {
+        out = fallback;
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_array() || it->size() != out.size()) return;
+        try { out = it->template get<std::decay_t<decltype(out)>>(); } catch (...) { out = fallback; }
+    };
+    readArray("enhanceParticles", s.enhanceParticles, def.enhanceParticles);
+    readArray("particleFloor", s.particleFloor, def.particleFloor);
+}
+
+equiphelper::EnhanceSettings EnhanceOf(const Settings& s) {
+    equiphelper::EnhanceSettings e;
+    e.target = s.enhanceTarget;
+    for (std::size_t i = 0; i < equiphelper::kParticleCount; ++i) {
+        e.particles[i] = s.enhanceParticles[i];
+        e.particleFloor[i] = s.particleFloor[i];
+    }
+    e.whiteReserve = s.whiteReserve;
+    e.greenReserve = s.greenReserve;
+    e.uniReserve = s.uniReserve;
+    return e;
+}
+
+Json IntList() { return Json{{"type", "array"}, {"items", Json{{"type", "integer"}}}}; }
+Json RuleSchema() {
+    return ObjectSchema({
+        {"rarities", IntList()}, {"slots", IntList()}, {"sets", IntList()}, {"qualities", IntList()}, {"configs", IntList()},
+        {"scoreMin", Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 999}}},
+        {"scoreMax", Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 999}}},
+    });
+}
+Json Schema() {
+    return ObjectSchema({
+        {"accessoryLock", RuleSchema()}, {"accessorySmelt", RuleSchema()},
+        {"soulLock", RuleSchema()}, {"soulSmelt", RuleSchema()},
+        {"guards", ObjectSchema({{"enhanced", ToggleSchema()}, {"starred", ToggleSchema()},
+            {"gold", ToggleSchema()}, {"legend", ToggleSchema()}})},
+        {"lockDelay", NumberSchema(0.2, 10.0)},
+        {"smeltDelay", NumberSchema(0.5, 30.0)},
+        {"replyTimeout", NumberSchema(3.0, 60.0)},
+        {"smeltBatch", Json{{"type", "integer"}, {"minimum", 1}, {"maximum", 500}}},
+        {"enhanceTarget", Json{{"type", "integer"}, {"enum", Json::array({3, 5})}}},
+        {"enhanceParticles", Json{{"type", "array"}, {"minItems", equiphelper::kParticleCount}, {"maxItems", equiphelper::kParticleCount}, {"items", Json{{"type", "boolean"}}}}},
+        {"particleFloor", Json{{"type", "array"}, {"minItems", equiphelper::kParticleCount}, {"maxItems", equiphelper::kParticleCount}, {"items", Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 1000000}}}}},
+        {"whiteReserve", Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 1000000000}}},
+        {"greenReserve", Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 1000000000}}},
+        {"uniReserve", Json{{"type", "integer"}, {"minimum", 0}, {"maximum", 1000000000}}},
+        {"upgradeDelay", NumberSchema(0.3, 10.0)},
+        {"upgradeTimeout", NumberSchema(2.0, 60.0)},
+    });
+}
+bool ValidRule(const Rule& rule) {
+    return rule.scoreMin >= 0 && rule.scoreMax <= 999 && rule.scoreMin <= rule.scoreMax;
+}
+bool Valid(const Settings& s) {
+    for (const auto floor : s.particleFloor) if (floor < 0 || floor > 1000000) return false;
+    return ValidRule(s.accessoryLock) && ValidRule(s.accessorySmelt) && ValidRule(s.soulLock) && ValidRule(s.soulSmelt) &&
+        Toggle(s.guards.enhanced) && Toggle(s.guards.starred) && Toggle(s.guards.gold) && Toggle(s.guards.legend) &&
+        Range(s.lockDelay, 0.2, 10.0) && Range(s.smeltDelay, 0.5, 30.0) && Range(s.replyTimeout, 3.0, 60.0) &&
+        s.smeltBatch >= 1 && s.smeltBatch <= 500 &&
+        (s.enhanceTarget == 3 || s.enhanceTarget == 5) &&
+        s.whiteReserve >= 0 && s.whiteReserve <= 1000000000 && s.greenReserve >= 0 && s.greenReserve <= 1000000000 && s.uniReserve >= 0 && s.uniReserve <= 1000000000 &&
+        Range(s.upgradeDelay, 0.3, 10.0) && Range(s.upgradeTimeout, 2.0, 60.0);
+}
+Rule& LockRule(Settings& s, Kind kind) { return kind == Kind::Accessory ? s.accessoryLock : s.soulLock; }
+Rule& SmeltRule(Settings& s, Kind kind) { return kind == Kind::Accessory ? s.accessorySmelt : s.soulSmelt; }
+const Rule& LockRule(const Settings& s, Kind kind) { return kind == Kind::Accessory ? s.accessoryLock : s.soulLock; }
+const Rule& SmeltRule(const Settings& s, Kind kind) { return kind == Kind::Accessory ? s.accessorySmelt : s.soulSmelt; }
+
+// Chinese names keyed by game id. The JP client's own names are Japanese; a Chinese plugin UI
+// shows these instead. assets/equip-names.json: {"zh-CN"|"zh-TW": {"accessory"|"set"|"soul": {id: name}}}.
+class Names final {
+public:
+    enum Table { Accessory, Set, Soul, Count };
+    // False when a Chinese UI finds no usable names; other languages need none.
+    bool Load(const std::filesystem::path& file, std::string_view locale) {
+        if (locale.starts_with("zh-TW") || locale.starts_with("zh-HK") || locale.starts_with("zh-Hant")) language_ = "zh-TW";
+        else if (locale.starts_with("zh")) language_ = "zh-CN";
+        else return true;
+        std::ifstream input(file, std::ios::binary);
+        if (!input) return false;
+        const auto document = Json::parse(input, nullptr, false);
+        const auto found = document.is_object() ? document.find(language_) : document.end();
+        if (found == document.end() || !found->is_object()) return false;
+        constexpr std::array<const char*, Count> sections{"accessory", "set", "soul"};
+        for (std::size_t table{}; table < sections.size(); ++table) {
+            const auto entries = found->find(sections[table]);
+            if (entries == found->end() || !entries->is_object()) continue;
+            for (const auto& [id, name] : entries->items()) {
+                int key{};
+                const auto [end, error] = std::from_chars(id.data(), id.data() + id.size(), key);
+                if (error == std::errc{} && end == id.data() + id.size() && name.is_string())
+                    tables_[table][key] = name.get<std::string>();
+            }
+        }
+        return true;
+    }
+    const std::string* Find(Table table, int id) const {
+        const auto found = tables_[table].find(id);
+        return found == tables_[table].end() ? nullptr : &found->second;
+    }
+private:
+    std::string language_;
+    std::array<std::unordered_map<int, std::string>, Count> tables_;
+};
+
+struct Row {
+    Item item;
+    std::string name, setName;
+};
+using Rows = std::array<std::vector<Row>, 2>;
+struct View {
+    std::uint64_t generation{};
+    std::uint32_t owner{};
+    std::shared_ptr<const Rows> rows;   // shared by every view of the same scan
+    bool ready{};      // a complete scan exists
+    bool scanning{};
+    bool unavailable{}; // the last scan could not reach the bag yet
+    bool stale{};       // a scan is owed after a run; the rows may be out of date
+    equiphelper::Balances balances;     // particle/essence/material/uni snapshot from this scan
+    bool balancesRead{};                // the balances above were actually read
+};
+struct OpView {
+    bool active{};
+    Kind kind{};
+    Action action{};
+    int total{}, done{}, skipped{};
+    std::int32_t code{};
+    bool changed{};    // the run was refused because the list changed or was being read
+};
+// Set once when an enhance run consumes a non-whitelisted essence; never cleared until reload.
+struct FatalLatch {
+    std::int32_t guid{};
+    int config{};
+    int essence{};
+    long long amount{};
+};
+struct Command {
+    enum Type { Scan, Run, Cancel } type{Scan};
+    Kind kind{};
+    Action action{};
+    std::vector<std::int32_t> guids;
+    std::uint64_t generation{};
+    int particle{};   // SmeltPiggy: the particle currency being filled
+    // M3: the enhance settings snapshot the preview was built with, so the Game domain runs exactly
+    // what the window showed; planSteps is that preview's step count, used as the progress total.
+    equiphelper::EnhanceSettings enhance;
+    int planSteps{};
+};
+
+// Render domain: text derived from one scan, the filter choices with their counts and the
+// localized cells of every row. Rebuilt when the scan or the language changes, not every frame.
+struct Section {
+    char rule{};   // which rule list it edits: r rarity, p slot, t set, q quality, i item
+    std::string title;
+    std::vector<int> values;
+    std::vector<std::string> labels;
+};
+struct Derived {
+    std::uint64_t generation{};
+    std::string locale;
+    std::vector<Section> sections;
+    std::vector<std::array<std::string, 3>> cells;   // slot, rarity, quality by row index
+    std::array<std::string, 10> blocks;              // state text by Block
+    std::string equipped, locked, equippedLocked;
+};
+struct Candidate {
+    std::size_t index{};   // into the scan's rows of this kind
+    Block block{};
+    bool ticked{};
+};
+// The rows the current rule matches, sorted, and the guids each action would send. Rebuilt when
+// the scan, the rules, the guards or the ticks change.
+struct Selection {
+    std::uint64_t generation{};
+    int mode{-1};
+    Rule rule, keep;
+    Guards guards;
+    std::uint64_t ticks{};
+    int category{};              // accessory list category: 0 all, 1 blank, 2 piggy
+    std::uint64_t particleMask{};// accessory list particle filter; 0 means all
+    std::vector<Candidate> list;
+    std::vector<std::int32_t> lockIds, unlockIds, smeltIds;
+};
+
+struct Context {
+    const CabbirdCoreServiceV1* core{};
+    const CabbirdWindowServiceV1* windows{};
+    const CabbirdIl2CppServiceV2* il2cpp{};
+    const CabbirdGameLifecycleServiceV1* lifecycle{};
+    sdk::Localizer text;
+    ConfigStore config;
+    Names names;
+    equiphelper::Costs costs;   // offline enhance/piggy cost asset, loaded once
+    std::string costsError;     // why the asset could not be used (empty when loaded)
+    CabbirdGenerationHandleV1 window{}, cleanup{};
+    native::Cache cache;
+
+    // Game domain.
+    Settings settings;
+    equiphelper::game::Tables tables;
+    equiphelper::game::Runner runner;
+    equiphelper::game::UpgradeRunner upgradeRunner;
+    bool enhanceFatal{};        // an enhance run latched fatally; refuse new runs until reload
+    int piggyParticle{};        // the particle currency of the running piggy smelt
+    struct Scan {
+        bool active{};
+        int kind{};
+        bool listed{};
+        std::vector<std::int32_t> guids;
+        std::size_t index{};
+        std::array<std::vector<Row>, 2> rows;
+        std::uint32_t owner{};
+    } scan;
+    std::uint64_t generation{};
+    bool rescan{};   // a run ended on a failure; read the bag again once the game answers
+    ULONGLONG nextTick{}, retryAt{};
+    ULONGLONG heldUntil{};   // a command the runtime did not take waits this long before the next try
+    int failures{};   // scan starts or steps failed in a row, for the retry backoff
+    std::string lastError;
+
+    // Shared through atomics only.
+    std::atomic<std::shared_ptr<const View>> view;
+    std::atomic<std::shared_ptr<const OpView>> op;
+    std::atomic<std::shared_ptr<const FatalLatch>> fatal;
+    std::atomic<std::shared_ptr<const Settings>> pendingSettings;
+    std::atomic<std::shared_ptr<const Command>> command;
+    std::atomic<ULONGLONG> seenAt{0};
+
+    // Render domain.
+    Settings draft;
+    int tab{};
+    std::array<int, 2> mode{};   // 0 lock rule, 1 smelt rule
+    std::array<std::set<std::int32_t>, 4> excluded;   // unticked guids by kind and mode
+    std::array<std::uint64_t, 4> excludedVersion{};
+    std::array<Derived, 2> derived;
+    std::array<Selection, 2> selections;
+    bool showSettings{};
+    bool armed{};                // the first click of a two-click action
+    Action armedAction{};
+    std::uint64_t armedGeneration{};
+    std::vector<std::int32_t> armedIds;   // exactly what the second click would send
+    equiphelper::EnhanceSettings armedEnhance;   // M3: enhance settings the armed plan was built with
+    int piggyChoice{};           // M4: index 0..8 of the chosen particle
+    int listCategory{};          // accessory list: 0 all, 1 blank white/green, 2 piggy (enhanced white/green)
+    std::uint64_t listParticleMask{};   // accessory list: bit i set means show particle 700+i; 0 means all
+    std::uint32_t ticksOwner{};           // the account the unticked guids belong to
+    ULONGLONG lastDrawAt{};               // on_draw stops while the window is closed or the overlay hidden
+    std::string openSection;
+    std::map<std::string, int> sectionPage;
+
+    // M5: the enhance and piggy plans are rebuilt only when their inputs change, not every frame.
+    // The key is the scan generation (balances and items come from one scan) plus the settings or
+    // selection the plan depends on.
+    struct EnhanceCache {
+        bool valid{};
+        std::uint64_t generation{};
+        equiphelper::EnhanceSettings settings;
+        equiphelper::EnhancePlan plan;
+        std::vector<std::int32_t> guids;
+    } enhanceCache;
+    struct PiggyCache {
+        bool valid{};
+        std::uint64_t generation{};
+        int choice{-1};
+        Rule keep;
+        Guards guards;
+        equiphelper::PiggyPlan plan;
+        std::vector<std::int32_t> guids;
+    } piggyCache;
+};
+
+void Log(Context& c, std::uint32_t level, const std::string& line) {
+    c.core->log(c.core->user, level, StringView("EquipHelper: " + line));
+}
+
+std::string ActionName(const sdk::Localizer& text, Kind kind, Action action) {
+    switch (action) {
+    case Action::Lock: return text.Text("op.lock", "Lock");
+    case Action::Unlock: return text.Text("op.unlock", "Unlock");
+    case Action::Upgrade: return text.Text("op.upgrade", "Enhance");
+    case Action::SmeltPiggy: return text.Text("op.smelt", "Smelt");
+    default: return kind == Kind::Accessory ? text.Text("op.smelt", "Smelt") : text.Text("op.decompose", "Decompose");
+    }
+}
+std::string CodeText(const sdk::Localizer& text, std::int32_t code) {
+    using namespace equiphelper::game;
+    switch (code) {
+    case kTooFrequent: return text.Text("error.too-frequent", "requests too frequent");
+    case kNoReply: return text.Text("error.no-reply", "the server did not answer");
+    case kUnconfirmed: return text.Text("error.unconfirmed", "answered but the items are still in the bag; not sent again");
+    case kAccountChanged: return text.Text("error.account", "the account changed");
+    case kCancelled: return text.Text("error.cancelled", "stopped");
+    case kUnavailable: return text.Text("error.unavailable", "the bag is not available");
+    case kSendFailed: return text.Text("error.send", "the request could not be sent");
+    case kReconcileMismatch: return text.Text("error.reconcile", "the essence change did not match the table; rescan");
+    case kFatalEssence: return text.Text("error.fatal", "a protected essence was consumed; enhance locked until reload");
+    case kLevelUnconfirmed: return text.Text("error.level", "answered but the level did not rise; rescan");
+    case 10019: case 10013: case 10036: return text.Text("error.equipped", "an item is equipped");
+    case 10021: case 10035: return text.Text("error.locked", "an item is locked");
+    case 10027: case 10026: return text.Text("error.missing", "an item no longer exists");
+    case 10591: return text.Text("error.smelt-limit", "the smelt limit is reached");
+    default: {
+        const auto value = std::to_string(code);
+        const std::string_view args[]{value};
+        return text.Format("error.code", "server code {0}", args);
+    }
+    }
+}
+
+// ---------------------------------------------------------------- Game domain
+
+void Publish(Context& c, bool unavailable = false) {
+    auto view = std::make_shared<View>();
+    if (const auto old = c.view.load()) {
+        view->rows = old->rows; view->ready = old->ready; view->owner = old->owner;
+        view->balances = old->balances; view->balancesRead = old->balancesRead;
+    }
+    view->generation = c.generation;
+    view->scanning = c.scan.active;
+    view->unavailable = unavailable;
+    view->stale = c.rescan;
+    c.view.store(std::move(view));
+}
+void PublishOp(Context& c) {
+    auto op = std::make_shared<OpView>();
+    op->active = c.runner.Active();
+    op->kind = c.runner.GetKind();
+    op->action = c.runner.GetAction();
+    op->total = c.runner.Total();
+    op->done = c.runner.Done();
+    op->skipped = c.runner.Skipped();
+    op->code = c.runner.Code();
+    c.op.store(std::move(op));
+}
+void PublishUpgradeOp(Context& c) {
+    auto op = std::make_shared<OpView>();
+    op->active = c.upgradeRunner.Active();
+    op->kind = Kind::Accessory;
+    op->action = Action::Upgrade;
+    op->total = c.upgradeRunner.Total();
+    op->done = c.upgradeRunner.Done();
+    op->skipped = c.upgradeRunner.Skipped();
+    op->code = c.upgradeRunner.Code();
+    c.op.store(std::move(op));
+    if (c.upgradeRunner.Fatal() && !c.enhanceFatal) {
+        c.enhanceFatal = true;
+        auto latch = std::make_shared<FatalLatch>();
+        latch->guid = c.upgradeRunner.FatalGuid();
+        latch->config = c.upgradeRunner.FatalConfig();
+        latch->essence = c.upgradeRunner.FatalEssence();
+        latch->amount = c.upgradeRunner.FatalAmount();
+        c.fatal.store(std::move(latch));
+    }
+}
+// A run that never started: code 0 means the list changed under the window.
+void PublishRefusal(Context& c, const Command& command, std::int32_t code) {
+    auto op = std::make_shared<OpView>();
+    op->kind = command.kind;
+    op->action = command.action;
+    op->total = static_cast<int>(command.guids.size());
+    op->code = code;
+    op->changed = code == 0;
+    c.op.store(std::move(op));
+}
+// The bag must be read again from `at` on; until then the window treats its list as out of date.
+void Owe(Context& c, ULONGLONG at) {
+    c.rescan = true;
+    c.retryAt = at;
+    Publish(c);
+}
+// 2 s, doubling up to 30 s while the bag keeps failing to read; Refresh starts over.
+ULONGLONG Backoff(Context& c, ULONGLONG now) {
+    const auto wait = std::min<ULONGLONG>(30000, 2000ULL << std::min(c.failures, 4));
+    ++c.failures;
+    return now + wait;
+}
+bool Empty(const View& view) { return !view.rows || ((*view.rows)[0].empty() && (*view.rows)[1].empty()); }
+
+// A requested scan stays owed (rescan) until one completes, so a start that fails or a scan that
+// is cut off is tried again once the game answers.
+void StartScan(Context& c, native::Runtime& r, ULONGLONG now) {
+    c.rescan = true;
+    const auto owner = cabbird::plugins::inventory::Owner(r);
+    if (owner == 0 || !equiphelper::game::TablesReady(r) || !equiphelper::game::Manager(r, Kind::Accessory) ||
+        !equiphelper::game::Manager(r, Kind::Soul)) {
+        c.retryAt = Backoff(c, now);
+        Publish(c, true);
+        return;
+    }
+    c.scan = {};
+    c.scan.active = true;
+    c.scan.owner = owner;
+    Publish(c);
+}
+
+void ScanStep(Context& c, native::Runtime& r, ULONGLONG now) {
+    auto& scan = c.scan;
+    // A scan spans many frames; one cut by a logout or account switch is dropped and read again.
+    if (cabbird::plugins::inventory::Owner(r) != scan.owner) {
+        scan = {};
+        Owe(c, now);
+        return;
+    }
+    const auto kind = static_cast<Kind>(scan.kind);
+    auto* manager = equiphelper::game::Manager(r, kind);
+    native::Require(manager != nullptr, "item manager unavailable");
+    if (!scan.listed) {
+        scan.guids = equiphelper::game::Guids(r, manager, kind);
+        scan.index = 0;
+        scan.listed = true;
+        return;
+    }
+    for (std::size_t n{}; n < kScanStep && scan.index < scan.guids.size(); ++n) {
+        auto* object = equiphelper::game::Find(r, manager, kind, scan.guids[scan.index++]);
+        if (!object) continue;
+        Row row;
+        row.item = equiphelper::game::ReadItem(r, c.tables, kind, object);
+        const auto& info = c.tables.Get(r, kind, row.item.config);
+        const auto* name = c.names.Find(kind == Kind::Accessory ? Names::Accessory : Names::Soul, row.item.config);
+        row.name = name ? *name : info.name;
+        if (row.name.empty()) row.name = "#" + std::to_string(row.item.config);
+        if (kind == Kind::Accessory && row.item.set > 0) {
+            const auto* set = c.names.Find(Names::Set, row.item.set);
+            row.setName = set ? *set : c.tables.SetName(r, row.item.set);
+            if (row.setName.empty()) row.setName = "#" + std::to_string(row.item.set);
+        }
+        scan.rows[scan.kind].push_back(std::move(row));
+    }
+    if (scan.index < scan.guids.size()) return;
+    if (scan.kind == 0) { scan.kind = 1; scan.listed = false; return; }
+    auto view = std::make_shared<View>();
+    view->rows = std::make_shared<const Rows>(std::move(scan.rows));
+    view->owner = scan.owner;
+    view->ready = true;
+    view->generation = ++c.generation;
+    // Read the particle/essence/material/uni snapshot for the overview and plan builders. A read
+    // failure (world not fully ready) leaves balances zeroed and marks them unread.
+    try { view->balancesRead = equiphelper::game::ReadBalances(r, c.costs, view->balances); } catch (...) { view->balancesRead = false; }
+    scan = {};
+    c.rescan = false;
+    c.failures = 0;
+    // Right after login the bag may not have arrived yet; an empty bag is read again shortly.
+    if (Empty(*view)) c.retryAt = now + 3000;
+    c.view.store(std::move(view));
+}
+
+bool AllowedNow(Context& c, native::Runtime& r, Kind kind, Action action, native::Object* object) {
+    const auto item = equiphelper::game::ReadItem(r, c.tables, kind, object);
+    switch (action) {
+    case Action::Lock: return item.known && !item.locked;
+    case Action::Unlock: return item.known && item.locked;
+    case Action::SmeltPiggy: {
+        // The piggy list bypasses the enhanced guard, but every other protection still applies and
+        // the particle must not overflow its cap once this item's stored return is credited.
+        if (!item.known || item.rarity > 1 || item.level <= 0 || item.locked || item.equipped) return false;
+        // The lock rule and the live guards (starred/gold/legend) still protect the item; only the
+        // enhanced guard is lifted, since the piggy smelt targets enhanced items (M4).
+        Guards piggyGuards = c.settings.guards;
+        piggyGuards.enhanced = 0;
+        if (equiphelper::SmeltBlock(item, Kind::Accessory, LockRule(c.settings, Kind::Accessory), piggyGuards) != Block::None) return false;
+        const auto* cost = c.costs.Find(item.config);
+        if (!cost || cost->particle != c.piggyParticle) return false;
+        if (item.level >= static_cast<int>(cost->ret.size())) return false;
+        long long back = 0;
+        for (const auto& ci : cost->ret[static_cast<std::size_t>(item.level)])
+            if (ci[0] == 10 && ci[1] == c.piggyParticle) back += ci[2];
+        if (back <= 0) return false;
+        auto* mine = equiphelper::game::MyPlayer(r);
+        const long long cap = equiphelper::game::CurrencyMax(r, mine, c.piggyParticle);
+        if (cap <= 0) return false;
+        return equiphelper::game::Currency(r, mine, c.piggyParticle) + back <= cap;
+    }
+    default:
+        return equiphelper::Matches(item, SmeltRule(c.settings, kind), kind) &&
+            equiphelper::SmeltBlock(item, kind, LockRule(c.settings, kind), c.settings.guards) == Block::None;
+    }
+}
+
+struct TickInput {
+    Context* context{};
+    std::shared_ptr<const Command> command;
+    bool autoScan{};
+    ULONGLONG now{};
+    bool entered{};   // Tick ran; otherwise the command was not handled
+};
+
+void LogFinished(Context& c) {
+    Log(c, c.runner.Code() == 0 ? CABBIRD_CORE_LOG_LEVEL_V1_INFO : CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+        "done " + std::to_string(c.runner.Done()) + "/" + std::to_string(c.runner.Total()) +
+        " skipped=" + std::to_string(c.runner.Skipped()) + " code=" + std::to_string(c.runner.Code()));
+}
+void LogFinishedUpgrade(Context& c) {
+    Log(c, c.upgradeRunner.Code() == 0 ? CABBIRD_CORE_LOG_LEVEL_V1_INFO : CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
+        "upgrade done " + std::to_string(c.upgradeRunner.Done()) + "/" + std::to_string(c.upgradeRunner.Total()) +
+        " skipped=" + std::to_string(c.upgradeRunner.Skipped()) + " code=" + std::to_string(c.upgradeRunner.Code()) +
+        (c.upgradeRunner.Fatal() ? " FATAL" : ""));
+}
+// Only one run (lock/smelt/piggy or enhance) is ever in flight.
+bool Busy(const Context& c) { return c.runner.Active() || c.upgradeRunner.Active(); }
+
+CabbirdStatusV1 CABBIRD_CALL Tick(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    auto& input = *static_cast<TickInput*>(raw);
+    auto& c = *input.context;
+    input.entered = true;
+    bool answered = false;   // the Run command was started or refused
+    try {
+        native::Runtime r(*api, &c.cache);
+        if (const auto& command = input.command) {
+            if (command->type == Command::Cancel) {
+                if (c.upgradeRunner.Active()) {
+                    // A sent upgrade may still be processed server-side; the runner keeps watching the
+                    // bag for a protected-essence loss for one more timeout window (H2). Only finalize
+                    // here when the cancel ended it at once (nothing was in flight).
+                    const auto upgradeWait = static_cast<ULONGLONG>(c.settings.upgradeTimeout * 1000.0);
+                    c.upgradeRunner.Cancel(r, input.now, upgradeWait);
+                    PublishUpgradeOp(c);
+                    if (!c.upgradeRunner.Active()) {
+                        LogFinishedUpgrade(c);
+                        Owe(c, input.now + upgradeWait);
+                    }
+                } else if (c.runner.Active()) {
+                    // A smelt still on its way changes the bag later; read it once the reply would be due.
+                    const bool pending = c.runner.Cancel(r);
+                    PublishOp(c);
+                    LogFinished(c);
+                    Owe(c, input.now + (pending ? static_cast<ULONGLONG>(c.settings.replyTimeout * 1000.0) : 0));
+                } else if (const auto op = c.op.load(); op && op->active) {
+                    PublishOp(c);
+                }
+            } else if (command->type == Command::Scan) {
+                if (!c.scan.active && !Busy(c)) { c.failures = 0; StartScan(c, r, input.now); }
+            } else if (Busy(c)) {
+                answered = true;   // the window already shows the run in progress
+            } else if (command->action == Action::Upgrade && c.enhanceFatal) {
+                // A latched fatal essence loss refuses every later enhance run until reload.
+                PublishRefusal(c, *command, equiphelper::game::kFatalEssence);
+                answered = true;
+            } else {
+                const auto view = c.view.load();
+                if (c.scan.active || c.rescan || !view || !view->ready || view->generation != command->generation ||
+                    command->guids.empty()) {
+                    PublishRefusal(c, *command, 0);
+                    answered = true;
+                } else if (view->owner == 0 || cabbird::plugins::inventory::Owner(r) != view->owner) {
+                    PublishRefusal(c, *command, equiphelper::game::kAccountChanged);
+                    answered = true;
+                    Owe(c, input.now);
+                } else if (command->action == Action::Upgrade) {
+                    if (!c.costs.Loaded()) { PublishRefusal(c, *command, equiphelper::game::kUnavailable); answered = true; }
+                    else {
+                        // Run exactly the settings and step count the preview was built with (M3).
+                        c.upgradeRunner.Begin(r, view->owner, command->guids, &c.costs, command->enhance, command->planSteps);
+                        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "start upgrade target=" + std::to_string(command->enhance.target) +
+                            " items=" + std::to_string(command->guids.size()) + " steps=" + std::to_string(command->planSteps));
+                        PublishUpgradeOp(c);
+                        answered = true;
+                    }
+                } else {
+                    if (command->action == Action::SmeltPiggy) c.piggyParticle = command->particle;
+                    c.runner.Begin(r, view->owner, command->kind, command->action, command->guids, command->particle);
+                    Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, "start " + std::to_string(static_cast<int>(command->action)) +
+                        " kind=" + std::to_string(static_cast<int>(command->kind)) + " items=" + std::to_string(command->guids.size()));
+                    PublishOp(c);
+                    answered = true;
+                }
+            }
+        }
+        if (input.autoScan && input.now >= c.retryAt && !c.scan.active && !Busy(c)) StartScan(c, r, input.now);
+        if (c.scan.active) ScanStep(c, r, input.now);
+        if (c.runner.Active()) {
+            const auto kind = c.runner.GetKind();
+            const auto action = c.runner.GetAction();
+            equiphelper::game::Pace pace;
+            pace.delay = equiphelper::game::SmeltLike(action) ? c.settings.smeltDelay : c.settings.lockDelay;
+            // The piggy smelt sends one item at a time so each cap check sees the prior return.
+            pace.batch = action == Action::SmeltPiggy ? 1 : static_cast<std::size_t>(c.settings.smeltBatch);
+            pace.timeout = c.settings.replyTimeout;
+            c.runner.Tick(r, input.now, pace, [&](native::Runtime& rt, native::Object* object) {
+                return AllowedNow(c, rt, kind, action, object);
+            });
+            PublishOp(c);
+            if (!c.runner.Active()) {
+                LogFinished(c);
+                Owe(c, input.now);
+            }
+        }
+        if (c.upgradeRunner.Active()) {
+            equiphelper::game::Pace pace;
+            pace.delay = c.settings.upgradeDelay;
+            pace.timeout = c.settings.upgradeTimeout;
+            c.upgradeRunner.Tick(r, input.now, pace);
+            PublishUpgradeOp(c);
+            if (!c.upgradeRunner.Active()) {
+                LogFinishedUpgrade(c);
+                Owe(c, input.now);
+            }
+        }
+        c.lastError.clear();
+        return Ok();
+    } catch (const std::exception& error) {
+        // Before the world is ready these classes are missing; retry quietly and log a new reason once.
+        try {
+            if (c.scan.active) { c.scan = {}; Publish(c, true); }
+            c.retryAt = Backoff(c, input.now);
+            if (c.lastError != error.what()) {
+                c.lastError = error.what();
+                Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, c.lastError);
+            }
+            // The runner ends itself once a step keeps failing past the reply timeout, or at once when a
+            // request cannot be sent; a run whose end is not shown yet is published, logged and rescanned.
+            const auto shown = c.op.load();
+            if (c.upgradeRunner.Active() || (shown && shown->active && shown->action == Action::Upgrade)) {
+                PublishUpgradeOp(c);
+                if (!c.upgradeRunner.Active()) { LogFinishedUpgrade(c); c.rescan = true; Publish(c); }
+            } else if (c.runner.Active() || (shown && shown->active)) {
+                PublishOp(c);
+                if (!c.runner.Active()) { LogFinished(c); c.rescan = true; Publish(c); }
+            } else if (!answered && input.command && input.command->type == Command::Run) {
+                PublishRefusal(c, *input.command, equiphelper::game::kUnavailable);
+            }
+        } catch (...) {}
+        return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    } catch (...) {
+        return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+    }
+}
+
+void CABBIRD_CALL Update(void* raw, double) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    try {
+        if (auto settings = c.pendingSettings.exchange(nullptr)) {
+            c.settings = *settings;
+            if (!c.config.Queue(Json(c.settings))) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be queued");
+        }
+        const auto now = GetTickCount64();
+        if (now < c.heldUntil) return;
+        auto command = c.command.exchange(nullptr);
+        const auto seen = c.seenAt.load();
+        // The window stamps seenAt on the Render thread, possibly just after `now` was read.
+        const bool visible = seen != 0 && (now <= seen || now - seen < 1500);
+        const auto view = c.view.load();
+        const bool autoScan = !c.scan.active && now >= c.retryAt &&
+            (c.rescan || (visible && (!view || !view->ready || Empty(*view))));
+        if (!command && !autoScan && !c.scan.active && !Busy(c)) return;
+        if (!command && !c.scan.active && now < c.nextTick) return;
+        c.nextTick = now + 150;
+        TickInput input{&c, std::move(command), autoScan, now};
+        static_cast<void>(c.il2cpp->with_runtime_v2(c.il2cpp->user, Tick, &input));
+        if (!input.entered && input.command) {
+            // The runtime was not entered this frame: a refused run says so, a stop or refresh waits
+            // for the next frame unless the window has sent a newer command meanwhile.
+            if (input.command->type == Command::Run) {
+                // A run already in progress keeps its progress on screen.
+                if (!Busy(c)) PublishRefusal(c, *input.command, equiphelper::game::kUnavailable);
+            } else {
+                std::shared_ptr<const Command> empty;
+                c.command.compare_exchange_strong(empty, input.command);
+                c.heldUntil = now + 150;
+            }
+        }
+    } catch (...) {}
+}
+
+// ---------------------------------------------------------------- Render domain
+
+std::string Count(std::size_t value) { return std::to_string(value); }
+std::string ParticleName(const sdk::Localizer& text, int id);   // defined with the enhance panels
+
+std::string RarityName(const sdk::Localizer& text, Kind kind, int rarity) {
+    if (kind == Kind::Soul) {
+        switch (rarity) {
+        case 2: return "R";
+        case 3: return "SR";
+        case 4: return "SSR";
+        default: return "#" + std::to_string(rarity);
+        }
+    }
+    switch (rarity) {
+    case 0: return text.Text("rarity.0", "White");
+    case 1: return text.Text("rarity.1", "Green");
+    case 2: return text.Text("rarity.2", "Blue");
+    case 3: return text.Text("rarity.3", "Purple");
+    case 4: return text.Text("rarity.4", "Gold");
+    default: return "#" + std::to_string(rarity);
+    }
+}
+std::string SlotName(const sdk::Localizer& text, int slot) {
+    switch (slot) {
+    case 1: return text.Text("slot.1", "Weapon");
+    case 2: return text.Text("slot.2", "Top");
+    case 3: return text.Text("slot.3", "Bottom");
+    case 4: return text.Text("slot.4", "Headwear");
+    case 5: return text.Text("slot.5", "Bracelet");
+    default: return "#" + std::to_string(slot);
+    }
+}
+std::string QualityName(const sdk::Localizer& text, int quality) {
+    switch (quality) {
+    case 1: return text.Text("quality.1", "Normal");
+    case 2: return text.Text("quality.2", "Uncommon");
+    case 3: return text.Text("quality.3", "Rare");
+    case 4: return text.Text("quality.4", "Epic");
+    case 5: return text.Text("quality.5", "Legend");
+    default: return "#" + std::to_string(quality);
+    }
+}
+std::string BlockName(const sdk::Localizer& text, Kind kind, Block block) {
+    switch (block) {
+    case Block::Unknown: return text.Text("state.unknown", "Unknown item");
+    case Block::Equipped: return text.Text("state.equipped", "Equipped");
+    case Block::Locked: return text.Text("state.locked", "Locked");
+    case Block::KeepRule: return text.Text("state.keep", "Kept by lock rule");
+    case Block::Enhanced: return text.Text("state.enhanced", "Enhanced");
+    case Block::Starred: return text.Text("state.starred", "Starred");
+    case Block::Gold: return kind == Kind::Accessory ? text.Text("state.gold", "Gold") : "SSR";
+    case Block::Legend: return text.Text("state.legend", "Legend quality");
+    case Block::NoReward: return text.Text("state.no-reward", "Cannot be decomposed");
+    default: return kind == Kind::Accessory ? text.Text("state.smelt", "Will smelt") : text.Text("state.decompose", "Will decompose");
+    }
+}
+
+// A filter: a button that unfolds a paged list of switches with select-all and clear.
+void DrawSection(Context& c, const CabbirdUiServiceV1* ui, const std::string& id, const std::string& title,
+                 const std::vector<int>& values, const std::vector<std::string>& labels, std::vector<int>& chosen) {
+    const bool open = c.openSection == id;
+    const std::string head = title + (chosen.empty() ? "" : " (" + Count(chosen.size()) + ")") +
+        (open ? "  [-]" : "  [+]") + "###sec-" + id;
+    if (ui->button(ui->user, StringView(head), 0, 0)) c.openSection = open ? std::string{} : id;
+    if (!open) return;
+    constexpr int kPage = 8;
+    if (ui->button(ui->user, StringView(c.text.Text("filter.all", "Select all") + "###all-" + id), 0, 0)) chosen = values;
+    ui->same_line(ui->user, 0, 8);
+    if (ui->button(ui->user, StringView(c.text.Text("filter.none", "Clear") + "###none-" + id), 0, 0)) chosen.clear();
+    const int pages = std::max(1, static_cast<int>((values.size() + kPage - 1) / kPage));
+    int& page = c.sectionPage[id];
+    page = std::clamp(page, 0, pages - 1);
+    for (int index = page * kPage; index < (page + 1) * kPage && index < static_cast<int>(values.size()); ++index) {
+        const auto value = values[static_cast<std::size_t>(index)];
+        int checked = std::find(chosen.begin(), chosen.end(), value) != chosen.end() ? 1 : 0;
+        if (ui->checkbox(ui->user, StringView(labels[static_cast<std::size_t>(index)] + "###" + id + "-" + std::to_string(value)), &checked)) {
+            if (checked) chosen.push_back(value);
+            else chosen.erase(std::remove(chosen.begin(), chosen.end(), value), chosen.end());
+        }
+    }
+    if (pages > 1) {
+        if (ui->button(ui->user, StringView("<##-" + id), 0, 0) && page > 0) --page;
+        ui->same_line(ui->user, 0, 8);
+        if (ui->button(ui->user, StringView(">##+" + id), 0, 0) && page < pages - 1) ++page;
+        ui->same_line(ui->user, 0, 8);
+        ui->text(ui->user, StringView(std::to_string(page + 1) + "/" + std::to_string(pages)));
+    }
+}
+
+std::vector<int>& RuleList(Rule& rule, char list) {
+    switch (list) {
+    case 'r': return rule.rarities;
+    case 'p': return rule.slots;
+    case 't': return rule.sets;
+    case 'q': return rule.qualities;
+    default: return rule.configs;
+    }
+}
+// True when the rule has no condition, so it matches every known item.
+bool MatchesAll(const Rule& rule, Kind kind) {
+    if (!rule.rarities.empty() || !rule.configs.empty()) return false;
+    return kind == Kind::Soul || (rule.slots.empty() && rule.sets.empty() && rule.qualities.empty() &&
+        rule.scoreMin <= 0 && rule.scoreMax >= 999);
+}
+
+void Derive(Context& c, const Rows& rows, std::uint64_t generation, const std::string& locale, Kind kind, Derived& d) {
+    d = {};
+    d.generation = generation;
+    d.locale = locale;
+    const auto& list = rows[static_cast<std::size_t>(kind)];
+    const auto noSet = c.text.Text("set.none", "No set");
+    std::map<int, int> rarities, slots, sets, qualities, configs;
+    std::map<int, std::string> setNames, configNames;
+    for (const auto& row : list) {
+        if (!row.item.known) continue;
+        ++rarities[row.item.rarity];
+        if (++configs[row.item.config] == 1) configNames[row.item.config] = row.name;
+        if (kind == Kind::Accessory) {
+            ++slots[row.item.slot]; ++qualities[row.item.quality];
+            if (++sets[row.item.set] == 1) setNames[row.item.set] = row.item.set > 0 ? row.setName : noSet;
+        }
+    }
+    const auto add = [&](char rule, std::string title, const std::map<int, int>& counts, auto&& label) {
+        Section section{rule, std::move(title)};
+        for (const auto& [value, count] : counts) {
+            section.values.push_back(value);
+            section.labels.push_back(label(value) + " (" + std::to_string(count) + ")");
+        }
+        d.sections.push_back(std::move(section));
+    };
+    add('r', c.text.Text("filter.rarity", "Rarity"), rarities, [&](int v) { return RarityName(c.text, kind, v); });
+    if (kind == Kind::Accessory) {
+        add('p', c.text.Text("filter.slot", "Slot"), slots, [&](int v) { return SlotName(c.text, v); });
+        add('t', c.text.Text("filter.set", "Set"), sets, [&](int v) { return setNames[v]; });
+        add('q', c.text.Text("filter.quality", "Quality"), qualities, [&](int v) { return QualityName(c.text, v); });
+    }
+    add('i', c.text.Text("filter.item", "Item"), configs, [&](int v) { return configNames[v]; });
+
+    std::map<int, std::string> slotText, rarityText, qualityText;
+    const auto once = [](std::map<int, std::string>& seen, int value, auto&& make) -> const std::string& {
+        auto found = seen.find(value);
+        if (found == seen.end()) found = seen.emplace(value, make(value)).first;
+        return found->second;
+    };
+    d.cells.reserve(list.size());
+    for (const auto& row : list) {
+        if (kind == Kind::Accessory) {
+            d.cells.push_back({once(slotText, row.item.slot, [&](int v) { return SlotName(c.text, v); }),
+                once(rarityText, row.item.rarity, [&](int v) { return RarityName(c.text, kind, v); }),
+                once(qualityText, row.item.quality, [&](int v) { return QualityName(c.text, v); })});
+        } else {
+            d.cells.push_back({std::string{}, once(rarityText, row.item.rarity, [&](int v) { return RarityName(c.text, kind, v); }), std::string{}});
+        }
+    }
+    for (std::size_t block{}; block < d.blocks.size(); ++block) d.blocks[block] = BlockName(c.text, kind, static_cast<Block>(block));
+    d.equipped = c.text.Text("state.equipped", "Equipped");
+    d.locked = c.text.Text("state.locked", "Locked");
+    d.equippedLocked = d.equipped + " / " + d.locked;
+}
+
+void Select(Context& c, const Rows& rows, std::uint64_t generation, Kind kind, int mode, const Rule& rule, Selection& s) {
+    const auto k = static_cast<std::size_t>(kind);
+    const auto slot = k * 2 + static_cast<std::size_t>(mode);
+    const auto& keep = LockRule(c.draft, kind);
+    const int category = kind == Kind::Accessory ? c.listCategory : 0;
+    const std::uint64_t particleMask = kind == Kind::Accessory ? c.listParticleMask : 0;
+    if (s.generation == generation && s.mode == mode && s.rule == rule && s.keep == keep && s.guards == c.draft.guards &&
+        s.ticks == c.excludedVersion[slot] && s.category == category && s.particleMask == particleMask) return;
+    s = {};
+    s.generation = generation; s.mode = mode; s.rule = rule; s.keep = keep; s.guards = c.draft.guards;
+    s.ticks = c.excludedVersion[slot]; s.category = category; s.particleMask = particleMask;
+    const bool smeltMode = mode == 1;
+    const auto& list = rows[k];
+    const auto& excluded = c.excluded[slot];
+    for (std::size_t index{}; index < list.size(); ++index) {
+        const auto& item = list[index].item;
+        if (!equiphelper::Matches(item, rule, kind)) continue;
+        if (kind == Kind::Accessory && (category != 0 || particleMask != 0)) {
+            // Category 1: blank white/green (rarity<=1, not enhanced). Category 2: piggy (enhanced).
+            if (category == 1 && !(item.rarity <= 1 && item.level == 0)) continue;
+            if (category == 2 && !(item.rarity <= 1 && item.level > 0)) continue;
+            if (particleMask != 0) {
+                const auto* cost = c.costs.Find(item.config);
+                if (!cost || cost->particle < equiphelper::kParticleFirst || cost->particle > equiphelper::kParticleLast) continue;
+                if (!(particleMask & (1ull << (cost->particle - equiphelper::kParticleFirst)))) continue;
+            }
+        }
+        Candidate candidate{index, Block::None, !excluded.contains(item.guid)};
+        if (smeltMode) candidate.block = equiphelper::SmeltBlock(item, kind, keep, c.draft.guards);
+        s.list.push_back(candidate);
+    }
+    std::stable_sort(s.list.begin(), s.list.end(), [&](const Candidate& l, const Candidate& r) {
+        const auto& a = list[l.index].item;
+        const auto& b = list[r.index].item;
+        if (smeltMode) {
+            if ((l.block == Block::None) != (r.block == Block::None)) return l.block == Block::None;
+            return std::tie(a.rarity, a.quality, a.score) < std::tie(b.rarity, b.quality, b.score);
+        }
+        return std::tie(a.rarity, a.quality, a.score) > std::tie(b.rarity, b.quality, b.score);
+    });
+    for (std::size_t n{}; n < s.list.size(); ++n) {
+        const auto& candidate = s.list[n];
+        if (!candidate.ticked) continue;
+        const auto& item = list[candidate.index].item;
+        // A smelt sends only rows the player can see and untick.
+        if (smeltMode) { if (candidate.block == Block::None && n < kShownRows) s.smeltIds.push_back(item.guid); }
+        else if (item.locked) s.unlockIds.push_back(item.guid);
+        else s.lockIds.push_back(item.guid);
+    }
+}
+
+void DrawFilters(Context& c, const CabbirdUiServiceV1* ui, const Derived& derived, Kind kind, Rule& rule) {
+    const std::string prefix = (kind == Kind::Accessory ? "a" : "s") + std::to_string(c.mode[static_cast<std::size_t>(kind)]);
+    for (const auto& section : derived.sections) {
+        DrawSection(c, ui, prefix + section.rule, section.title, section.values, section.labels, RuleList(rule, section.rule));
+        // An unfolded section ends with its own rows; the next button starts a new line below them.
+        if (c.openSection != prefix + section.rule) ui->same_line(ui->user, 0, 8);
+    }
+    ui->text(ui->user, StringView(""));
+    if (kind == Kind::Accessory) {
+        ui->set_next_item_width(ui->user, 120);
+        auto low = static_cast<std::uint32_t>(rule.scoreMin);
+        if (ui->input_uint32(ui->user, StringView(c.text.Text("filter.score-min", "Min score") + "###smin-" + prefix), &low, 1, 10))
+            rule.scoreMin = static_cast<int>(std::min<std::uint32_t>(low, static_cast<std::uint32_t>(rule.scoreMax)));
+        ui->same_line(ui->user, 0, 16);
+        ui->set_next_item_width(ui->user, 120);
+        auto high = static_cast<std::uint32_t>(rule.scoreMax);
+        if (ui->input_uint32(ui->user, StringView(c.text.Text("filter.score-max", "Max score") + "###smax-" + prefix), &high, 1, 10))
+            rule.scoreMax = static_cast<int>(std::clamp<std::uint32_t>(high, static_cast<std::uint32_t>(rule.scoreMin), 999));
+        // Category (all / blank white-green / piggy) and particle-type filters restrict the list.
+        const auto cat = [&](const char* key, const char* fallback, int value) {
+            if (ui->button_selected(ui->user, StringView(c.text.Text(key, fallback) + "###cat-" + std::to_string(value)), 0, 0, c.listCategory == value, 1)) {
+                if (c.listCategory != value) { c.listCategory = value; c.armed = false; }
+            }
+        };
+        ui->text(ui->user, StringView(c.text.Text("filter.category", "Category")));
+        ui->same_line(ui->user, 0, 10);
+        cat("filter.cat-all", "All", 0); ui->same_line(ui->user, 0, 6);
+        cat("filter.cat-blank", "Blank white/green", 1); ui->same_line(ui->user, 0, 6);
+        cat("filter.cat-piggy", "Piggy (enhanced white/green)", 2);
+        ui->text(ui->user, StringView(c.text.Text("filter.particle-type", "Particle type (none = all)")));
+        for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+            int checked = (c.listParticleMask & (1ull << i)) ? 1 : 0;
+            if (ui->checkbox(ui->user, StringView(ParticleName(c.text, 700 + i) + "###lpm-" + std::to_string(i)), &checked)) {
+                if (checked) c.listParticleMask |= (1ull << i); else c.listParticleMask &= ~(1ull << i);
+                c.armed = false;
+            }
+            if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 12);
+        }
+    }
+}
+
+void DrawSettings(Context& c, const CabbirdUiServiceV1* ui, Kind kind) {
+    auto& s = c.draft;
+    if (kind == Kind::Accessory) {
+        const auto toggle = [&](const char* key, const char* fallback, int& value) {
+            int checked = value;
+            if (ui->checkbox(ui->user, StringView(c.text.Text(key, fallback)), &checked)) { value = checked ? 1 : 0; c.armed = false; }
+        };
+        toggle("guard.enhanced", "Protect enhanced", s.guards.enhanced);
+        toggle("guard.starred", "Protect starred", s.guards.starred);
+        toggle("guard.gold", "Protect gold rarity", s.guards.gold);
+        toggle("guard.legend", "Protect legend quality", s.guards.legend);
+    }
+    const auto slider = [&](const char* key, const char* fallback, double& value, float low, float high) {
+        auto current = static_cast<float>(value);
+        if (ui->slider_float(ui->user, StringView(c.text.Text(key, fallback)), &current, low, high))
+            value = std::clamp(static_cast<double>(current), static_cast<double>(low), static_cast<double>(high));
+    };
+    slider("cfg.lock-delay", "Lock interval (s)", s.lockDelay, 0.2f, 10.f);
+    slider("cfg.smelt-delay", "Smelt/decompose interval (s)", s.smeltDelay, 0.5f, 30.f);
+    slider("cfg.timeout", "Reply timeout (s)", s.replyTimeout, 3.f, 60.f);
+    auto batch = static_cast<std::uint32_t>(s.smeltBatch);
+    if (ui->input_uint32(ui->user, StringView(c.text.Text("cfg.batch", "Items per smelt/decompose request")), &batch, 1, 10))
+        s.smeltBatch = static_cast<int>(std::clamp<std::uint32_t>(batch, 1, 500));
+}
+
+// The run's progress shows on every tab, so a busy tab says why and can stop it; a finished or
+// refused run shows on the tab that started it.
+void DrawOp(Context& c, const CabbirdUiServiceV1* ui, const OpView* op, Kind kind) {
+    if (!op) return;
+    const bool here = op->kind == kind;
+    if (!op->active && !(here && (op->total > 0 || op->changed))) return;
+    auto name = ActionName(c.text, op->kind, op->action);
+    if (!here) name = (op->kind == Kind::Accessory ? c.text.Text("tab.accessory", "Accessories") : c.text.Text("tab.soul", "Soul essences")) + " / " + name;
+    const auto done = std::to_string(op->done), total = std::to_string(op->total), skipped = std::to_string(op->skipped);
+    if (op->changed) {
+        ui->text(ui->user, StringView(c.text.Text("error.changed", "The list changed; check it and try again")));
+    } else if (op->active) {
+        const std::string_view args[]{name, done, total, skipped};
+        ui->text(ui->user, StringView(c.text.Format("op.progress", "{0}: {1}/{2} done, {3} skipped", args)));
+        ui->same_line(ui->user, 0, 12);
+        if (ui->button(ui->user, StringView(c.text.Text("action.stop", "Stop") + "###stop"), 0, 0)) {
+            auto command = std::make_shared<Command>();
+            command->type = Command::Cancel;
+            c.command.store(std::move(command));
+        }
+    } else if (op->code == 0) {
+        const std::string_view args[]{name, done, skipped};
+        ui->text(ui->user, StringView(c.text.Format("op.done", "{0} finished: {1} done, {2} skipped", args)));
+    } else {
+        const auto reason = CodeText(c.text, op->code);
+        const std::string_view args[]{name, done, reason};
+        ui->text(ui->user, StringView(c.text.Format("op.failed", "{0} stopped after {1} items: {2}", args)));
+    }
+}
+
+void DrawKind(Context& c, const CabbirdUiServiceV1* ui, const View* view, const OpView* op, Kind kind, const std::string& locale) {
+    const auto k = static_cast<std::size_t>(kind);
+    // Refresh stays available while the list is only marked out of date; actions wait for the new list.
+    const bool reading = (op && op->active) || (view && view->scanning);
+    const bool busy = reading || (view && view->stale);
+    int& mode = c.mode[k];
+    if (ui->button_selected(ui->user, StringView(c.text.Text("mode.lock", "Lock rule") + "###mode-lock-" + std::to_string(k)), 0, 0, mode == 0, 1)) { mode = 0; c.armed = false; }
+    ui->same_line(ui->user, 0, 8);
+    const auto smeltLabel = kind == Kind::Accessory ? c.text.Text("mode.smelt", "Smelt rule") : c.text.Text("mode.decompose", "Decompose rule");
+    if (ui->button_selected(ui->user, StringView(smeltLabel + "###mode-smelt-" + std::to_string(k)), 0, 0, mode == 1, 1)) { mode = 1; c.armed = false; }
+    ui->same_line(ui->user, 0, 16);
+    if (ui->button_enabled(ui->user, StringView(c.text.Text("action.refresh", "Refresh") + "###refresh-" + std::to_string(k)), 0, 0, !reading)) {
+        auto command = std::make_shared<Command>();
+        command->type = Command::Scan;
+        c.command.store(std::move(command));
+        c.armed = false;
+    }
+    ui->same_line(ui->user, 0, 8);
+    if (ui->button_selected(ui->user, StringView(c.text.Text("action.settings", "Settings") + "###settings-" + std::to_string(k)), 0, 0, c.showSettings, 1))
+        c.showSettings = !c.showSettings;
+    if (c.showSettings) { DrawSettings(c, ui, kind); ui->separator(ui->user); }
+
+    DrawOp(c, ui, op, kind);
+    if (!view || !view->ready || !view->rows) {
+        ui->text(ui->user, StringView(view && view->unavailable
+            ? c.text.Text("status.not-ready", "Item data is not available yet")
+            : c.text.Text("status.scanning", "Reading the bag")));
+        return;
+    }
+    if (view->scanning || view->stale) ui->text(ui->user, StringView(c.text.Text("status.scanning", "Reading the bag")));
+
+    const auto& rows = *view->rows;
+    auto& derived = c.derived[k];
+    if (derived.generation != view->generation || derived.locale != locale) Derive(c, rows, view->generation, locale, kind, derived);
+    const bool smeltMode = mode == 1;
+    Rule& rule = smeltMode ? SmeltRule(c.draft, kind) : LockRule(c.draft, kind);
+    const auto ruleBefore = rule;
+    DrawFilters(c, ui, derived, kind, rule);
+    if (!(rule == ruleBefore)) c.armed = false;
+    auto& selection = c.selections[k];
+    Select(c, rows, view->generation, kind, mode, rule, selection);
+    const auto& list = selection.list;
+    const auto slot = k * 2 + static_cast<std::size_t>(mode);
+    auto& excluded = c.excluded[slot];
+    const auto untick = [&](std::int32_t guid, bool ticked) {
+        if (ticked) excluded.erase(guid); else excluded.insert(guid);
+        ++c.excludedVersion[slot];
+        c.armed = false;
+    };
+
+    {
+        const auto matched = Count(list.size());
+        const auto ticked = Count(smeltMode ? selection.smeltIds.size() : selection.lockIds.size() + selection.unlockIds.size());
+        const std::string_view args[]{matched, ticked};
+        ui->text(ui->user, StringView(c.text.Format("status.matched", "{0} matched, {1} ticked for this action", args)));
+    }
+    if (ui->button(ui->user, StringView(c.text.Text("list.tick-all", "Tick all") + "###tick-all-" + std::to_string(k)), 0, 0))
+        for (const auto& candidate : list) untick(rows[k][candidate.index].item.guid, true);
+    ui->same_line(ui->user, 0, 8);
+    if (ui->button(ui->user, StringView(c.text.Text("list.untick-all", "Untick all") + "###untick-all-" + std::to_string(k)), 0, 0))
+        for (const auto& candidate : list) untick(rows[k][candidate.index].item.guid, false);
+    ui->same_line(ui->user, 0, 16);
+
+    const auto run = [&](Action action, const std::vector<std::int32_t>& guids) {
+        auto command = std::make_shared<Command>();
+        command->type = Command::Run;
+        command->kind = kind;
+        command->action = action;
+        command->guids = guids;
+        command->generation = view->generation;
+        c.command.store(std::move(command));
+        c.armed = false;
+    };
+    // Unlock and smelt take two clicks: the first arms with the exact count, the second sends.
+    // Any change of the list, the rules, the guards or the ticks disarms.
+    if (c.armed) {
+        const auto& ids = c.armedAction == Action::Unlock ? selection.unlockIds : selection.smeltIds;
+        if (busy || c.armedGeneration != view->generation || c.armedIds != ids || ids.empty() ||
+            (c.armedAction == Action::Smelt) != smeltMode) c.armed = false;
+    }
+    const auto twoClicks = [&](Action action, const std::vector<std::int32_t>& ids, const std::string& arm, const std::string& confirm) {
+        if (c.armed && c.armedAction == action) {
+            if (ui->button_enabled(ui->user, StringView(confirm + "###fire-" + std::to_string(k)), 0, 0, !busy)) run(action, ids);
+            ui->same_line(ui->user, 0, 8);
+            if (ui->button(ui->user, StringView(c.text.Text("action.cancel", "Cancel") + "###cancel-" + std::to_string(k)), 0, 0)) c.armed = false;
+            return true;
+        }
+        if (ui->button_enabled(ui->user, StringView(arm + "###arm-" + std::to_string(k)), 0, 0, !busy && !ids.empty())) {
+            c.armed = true; c.armedAction = action; c.armedGeneration = view->generation; c.armedIds = ids;
+        }
+        return false;
+    };
+    if (!smeltMode) {
+        const auto lockCount = Count(selection.lockIds.size()), unlockCount = Count(selection.unlockIds.size());
+        const std::string_view lockArgs[]{lockCount};
+        const std::string_view unlockArgs[]{unlockCount};
+        if (ui->button_enabled(ui->user, StringView(c.text.Format("action.lock", "Lock {0}", lockArgs) + "###lock-" + std::to_string(k)), 0, 0, !busy && !selection.lockIds.empty()))
+            run(Action::Lock, selection.lockIds);
+        ui->same_line(ui->user, 0, 8);
+        twoClicks(Action::Unlock, selection.unlockIds, c.text.Format("action.unlock", "Unlock {0}", unlockArgs),
+            c.text.Format("action.confirm-unlock", "Confirm: unlock {0} items", unlockArgs));
+    } else {
+        const auto count = Count(selection.smeltIds.size());
+        const std::string_view args[]{count};
+        const bool armed = kind == Kind::Accessory
+            ? twoClicks(Action::Smelt, selection.smeltIds, c.text.Format("action.smelt", "Smelt {0}", args),
+                c.text.Format("action.confirm-smelt", "Confirm: smelt {0} items", args))
+            : twoClicks(Action::Smelt, selection.smeltIds, c.text.Format("action.decompose", "Decompose {0}", args),
+                c.text.Format("action.confirm-decompose", "Confirm: decompose {0} items", args));
+        if (armed && kind == Kind::Accessory) {
+            std::string off;
+            const auto add = [&](int guard, Block block) { if (!guard) off += (off.empty() ? "" : ", ") + derived.blocks[static_cast<std::size_t>(block)]; };
+            add(c.draft.guards.enhanced, Block::Enhanced);
+            add(c.draft.guards.starred, Block::Starred);
+            add(c.draft.guards.gold, Block::Gold);
+            add(c.draft.guards.legend, Block::Legend);
+            if (!off.empty()) {
+                const std::string_view offArgs[]{off};
+                ui->text(ui->user, StringView(c.text.Format("status.guards-off", "Protection off: {0}", offArgs)));
+            }
+        }
+        if (MatchesAll(LockRule(c.draft, kind), kind))
+            ui->text(ui->user, StringView(c.text.Text("status.keep-all", "The lock rule has no condition and keeps every item; narrow it first")));
+    }
+
+    if (list.size() > kShownRows) {
+        const auto shown = Count(kShownRows), total = Count(list.size());
+        const std::string_view args[]{shown, total};
+        ui->text(ui->user, StringView(smeltMode
+            ? c.text.Format("status.shown-smelt", "Showing the first {0} of {1}; only the rows shown are sent", args)
+            : c.text.Format("status.shown-lock", "Showing the first {0} of {1}; lock and unlock still cover every match", args)));
+    }
+    static_cast<void>(ui->begin_child(ui->user, StringView("equip-list-" + std::to_string(k)), 0, 0, 0));
+    struct EndChild final { const CabbirdUiServiceV1* ui; ~EndChild() { ui->end_child(ui->user); } } endChild{ui};
+    const int columns = kind == Kind::Accessory ? 11 : 6;
+    if (!ui->begin_table(ui->user, StringView("equip-table-" + std::to_string(k)), columns, CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP, 0, 0)) return;
+    struct EndTable final { const CabbirdUiServiceV1* ui; ~EndTable() { ui->end_table(ui->user); } } endTable{ui};
+    const auto cell = [&](const std::string& value) { ui->table_next_column(ui->user); ui->text(ui->user, StringView(value)); };
+    ui->table_next_row(ui->user);
+    cell({});
+    cell(c.text.Text("col.name", "Name"));
+    if (kind == Kind::Accessory) { cell(c.text.Text("col.slot", "Slot")); cell(c.text.Text("col.set", "Set")); }
+    cell(c.text.Text("col.rarity", "Rarity"));
+    if (kind == Kind::Accessory) { cell(c.text.Text("col.quality", "Quality")); cell(c.text.Text("col.score", "Score")); }
+    cell(c.text.Text("col.star", "Star"));
+    cell(c.text.Text("col.level", "Lv"));
+    if (kind == Kind::Accessory) cell(c.text.Text("col.particle", "Particle"));
+    cell(c.text.Text("col.state", "State"));
+    const std::string none = "-";
+    for (std::size_t n{}; n < list.size() && n < kShownRows; ++n) {
+        const auto& candidate = list[n];
+        const auto& row = rows[k][candidate.index];
+        const auto& item = row.item;
+        const auto& text = derived.cells[candidate.index];
+        ui->table_next_row(ui->user);
+        ui->table_next_column(ui->user);
+        int checked = candidate.ticked ? 1 : 0;
+        if (ui->checkbox_square(ui->user, StringView("##tick-" + std::to_string(item.guid)), &checked)) untick(item.guid, checked != 0);
+        cell(row.name);
+        if (kind == Kind::Accessory) {
+            cell(text[0]);
+            cell(item.set > 0 ? row.setName : none);
+        }
+        cell(text[1]);
+        if (kind == Kind::Accessory) { cell(text[2]); cell(std::to_string(item.score)); }
+        cell(std::to_string(item.star));
+        cell(std::to_string(item.level));
+        if (kind == Kind::Accessory) {
+            const auto* cost = c.costs.Find(item.config);
+            cell(cost && cost->particle >= equiphelper::kParticleFirst && cost->particle <= equiphelper::kParticleLast
+                ? ParticleName(c.text, cost->particle) : none);
+        }
+        if (smeltMode) cell(derived.blocks[static_cast<std::size_t>(candidate.block)]);
+        else if (item.equipped) cell(item.locked ? derived.equippedLocked : derived.equipped);
+        else cell(item.locked ? derived.locked : none);
+    }
+}
+
+// ---------------------------------------------------------------- Enhance / piggy panels (M1/M2/M4)
+
+std::string ParticleName(const sdk::Localizer& text, int id) {
+    return text.Text("particle." + std::to_string(id), "Particle " + std::to_string(id));
+}
+std::string EnhanceBlockName(const sdk::Localizer& text, equiphelper::EnhanceBlock block) {
+    using B = equiphelper::EnhanceBlock;
+    switch (block) {
+    case B::EssenceForbidden: return text.Text("m2.block.forbidden", "would spend a protected essence");
+    case B::EssenceReserve: return text.Text("m2.block.essence", "essence reserve reached");
+    case B::ParticleFloor: return text.Text("m2.block.particle", "particle floor reached");
+    case B::Material: return text.Text("m2.block.material", "not enough material");
+    case B::UniReserve: return text.Text("m2.block.uni", "uni reserve reached");
+    case B::MaxLevel: return text.Text("m2.block.max", "no cost row");
+    default: return text.Text("m2.block.none", "ok");
+    }
+}
+std::vector<equiphelper::Item> AccessoryItems(const View& view) {
+    std::vector<equiphelper::Item> items;
+    if (view.rows) {
+        const auto& list = (*view.rows)[0];
+        items.reserve(list.size());
+        for (const auto& row : list) items.push_back(row.item);
+    }
+    return items;
+}
+
+// M1: the nine particle currencies as current / cap, with a marker at >= 90% of the cap.
+void DrawParticleBar(Context& c, const CabbirdUiServiceV1* ui, const View* view) {
+    ui->text(ui->user, StringView(c.text.Text("m1.particles", "Element particles (current / cap)")));
+    if (!view || !view->balancesRead) {
+        ui->text(ui->user, StringView(c.text.Text("m1.no-balance", "balances not read yet; scan the bag")));
+        ui->separator(ui->user);
+        return;
+    }
+    const auto& b = view->balances;
+    for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+        const long long cur = b.particle[static_cast<std::size_t>(i)], cap = b.particleCap[static_cast<std::size_t>(i)];
+        const std::string capText = cap > 0 ? std::to_string(cap) : "?";
+        std::string warn;
+        if (cap > 0 && cur * 10 >= cap * 9) warn = "  " + c.text.Text("m1.near-cap", "[near cap]");
+        ui->text(ui->user, StringView(ParticleName(c.text, equiphelper::kParticleFirst + i) + ": " +
+            std::to_string(cur) + " / " + capText + warn));
+        if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 18);
+    }
+    ui->separator(ui->user);
+}
+
+// Clamped unsigned input helper shared by the enhance settings.
+void IntField(Context& c, const CabbirdUiServiceV1* ui, const std::string& label, int& value, int hi) {
+    auto v = static_cast<std::uint32_t>(value);
+    ui->set_next_item_width(ui->user, 150);
+    if (ui->input_uint32(ui->user, StringView(label), &v, 1, 100)) {
+        value = static_cast<int>(std::min<std::uint32_t>(v, static_cast<std::uint32_t>(hi)));
+        c.armed = false;
+    }
+}
+void SliderField(Context& c, const CabbirdUiServiceV1* ui, const std::string& label, double& value, float lo, float hi) {
+    auto current = static_cast<float>(value);
+    if (ui->slider_float(ui->user, StringView(label), &current, lo, hi)) {
+        value = std::clamp(static_cast<double>(current), static_cast<double>(lo), static_cast<double>(hi));
+        c.armed = false;
+    }
+}
+
+// Two-click confirm shared by the enhance and piggy panels. Returns true when the second click
+// fired; stores the command through the atomic. guids must be the exact ordered item list.
+void TwoClickRun(Context& c, const CabbirdUiServiceV1* ui, Action action, const std::vector<std::int32_t>& guids,
+                 int particle, const equiphelper::EnhanceSettings& enhance, int planSteps,
+                 std::uint64_t generation, bool canStart, const std::string& arm, const std::string& confirm,
+                 const std::string& tag) {
+    // For an enhance run the armed plan also disarms when the enhance settings change, so the run
+    // can only fire with the very settings the preview was built from (M3).
+    if (c.armed && c.armedAction == action &&
+        (c.armedGeneration != generation || c.armedIds != guids || !canStart ||
+         (action == Action::Upgrade && !(c.armedEnhance == enhance)))) c.armed = false;
+    if (c.armed && c.armedAction == action) {
+        if (ui->button_enabled(ui->user, StringView(confirm + "###" + tag + "-fire"), 0, 0, canStart)) {
+            auto command = std::make_shared<Command>();
+            command->type = Command::Run;
+            command->kind = Kind::Accessory;
+            command->action = action;
+            command->guids = guids;
+            command->generation = generation;
+            command->particle = particle;
+            command->enhance = enhance;
+            command->planSteps = planSteps;
+            c.command.store(std::move(command));
+            c.armed = false;
+        }
+        ui->same_line(ui->user, 0, 8);
+        if (ui->button(ui->user, StringView(c.text.Text("action.cancel", "Cancel") + "###" + tag + "-cancel"), 0, 0)) c.armed = false;
+    } else if (ui->button_enabled(ui->user, StringView(arm + "###" + tag + "-arm"), 0, 0, canStart)) {
+        c.armed = true; c.armedAction = action; c.armedGeneration = generation; c.armedIds = guids;
+        c.armedEnhance = enhance;
+    }
+}
+
+// M2: green bulk enhance. Target level, particle selection, reserves/floors, preview and start.
+void DrawEnhance(Context& c, const CabbirdUiServiceV1* ui, const View* view, const OpView* op, const FatalLatch* fatal) {
+    if (!c.costs.Loaded()) {
+        ui->text(ui->user, StringView(c.text.Text("m2.disabled", "Enhance is disabled: the cost asset could not be loaded") +
+            (c.costsError.empty() ? std::string{} : " (" + c.costsError + ")")));
+        return;
+    }
+    const bool busy = (op && op->active) || (view && (view->scanning || view->stale));
+    if (fatal) {
+        // L4: {2} is the item guid, matching the "item {2}" wording in both locales.
+        const auto ess = std::to_string(fatal->essence), amt = std::to_string(fatal->amount), id = std::to_string(fatal->guid);
+        const std::string_view args[]{ess, amt, id};
+        ui->text(ui->user, StringView(c.text.Format("m2.fatal",
+            "!! FATAL: essence {0} dropped by {1} on item {2}; enhance is locked until the plugin reloads", args)));
+        ui->separator(ui->user);
+    }
+    DrawOp(c, ui, op, Kind::Accessory);
+
+    auto& s = c.draft;
+    if (busy) {
+        ui->text(ui->user, StringView(c.text.Text("m2.running", "A run is in progress; settings are locked")));
+    } else {
+        ui->text(ui->user, StringView(c.text.Text("m2.target", "Target level")));
+        ui->same_line(ui->user, 0, 12);
+        if (ui->button_selected(ui->user, StringView("+3###enh-lv3"), 0, 0, s.enhanceTarget == 3, 1)) { s.enhanceTarget = 3; c.armed = false; }
+        ui->same_line(ui->user, 0, 8);
+        if (ui->button_selected(ui->user, StringView(c.text.Text("m2.target-max", "+5 (max)") + "###enh-lv5"), 0, 0, s.enhanceTarget == 5, 1)) { s.enhanceTarget = 5; c.armed = false; }
+        if (s.enhanceTarget == 5)
+            ui->text(ui->user, StringView(c.text.Text("m2.max-hint", "+5 also spends crystal (green) essence 1600032")));
+
+        ui->text(ui->user, StringView(c.text.Text("m2.particles", "Particles to enhance")));
+        for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+            if (i <= 6) {
+                int checked = s.enhanceParticles[static_cast<std::size_t>(i)] ? 1 : 0;
+                if (ui->checkbox(ui->user, StringView(ParticleName(c.text, 700 + i) + "###enh-p" + std::to_string(i)), &checked)) {
+                    s.enhanceParticles[static_cast<std::size_t>(i)] = checked != 0; c.armed = false;
+                }
+            } else {
+                s.enhanceParticles[static_cast<std::size_t>(i)] = false;   // 707/708 are gold-only
+                ui->text(ui->user, StringView(ParticleName(c.text, 700 + i) + " (" + c.text.Text("m2.gold-only", "gold only") + ")"));
+            }
+            if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 14);
+        }
+
+        IntField(c, ui, c.text.Text("m2.white-reserve", "White essence reserve (1600031)"), s.whiteReserve, 1000000000);
+        if (s.enhanceTarget == 5) IntField(c, ui, c.text.Text("m2.green-reserve", "Green essence reserve (1600032)"), s.greenReserve, 1000000000);
+        IntField(c, ui, c.text.Text("m2.uni-reserve", "Uni reserve"), s.uniReserve, 1000000000);
+        ui->text(ui->user, StringView(c.text.Text("m2.floors", "Particle floors (keep at least)")));
+        for (int i = 0; i <= 6; ++i) {   // 700..706; only green-usable particles
+            IntField(c, ui, ParticleName(c.text, 700 + i) + "###enh-floor-" + std::to_string(i), s.particleFloor[static_cast<std::size_t>(i)], 1000000);
+            if (i % 3 != 2 && i != 6) ui->same_line(ui->user, 0, 10);
+        }
+        SliderField(c, ui, c.text.Text("m2.delay", "Enhance interval (s)"), s.upgradeDelay, 0.3f, 10.f);
+        SliderField(c, ui, c.text.Text("m2.timeout", "Enhance reply timeout (s)"), s.upgradeTimeout, 2.f, 60.f);
+    }
+    ui->separator(ui->user);
+
+    if (!view || !view->ready || !view->rows || !view->balancesRead) {
+        ui->text(ui->user, StringView(c.text.Text("m2.need-scan", "Scan the bag first (particle balances required)")));
+        return;
+    }
+    // M5: rebuild the plan only when the scan or the enhance settings change.
+    const auto es = EnhanceOf(s);
+    auto& cache = c.enhanceCache;
+    if (!cache.valid || cache.generation != view->generation || !(cache.settings == es)) {
+        const auto items = AccessoryItems(*view);
+        cache.plan = equiphelper::BuildEnhancePlan(items, view->balances, es, c.costs);
+        cache.guids.clear();
+        std::set<std::int32_t> seen;
+        for (const auto& st : cache.plan.steps) if (seen.insert(st.guid).second) cache.guids.push_back(st.guid);
+        cache.settings = es; cache.generation = view->generation; cache.valid = true;
+    }
+    const auto& plan = cache.plan;
+    const auto& guids = cache.guids;
+    {
+        const auto itemCount = Count(static_cast<std::size_t>(plan.itemCount));
+        const auto steps = Count(plan.steps.size());
+        const std::string_view args[]{itemCount, steps};
+        ui->text(ui->user, StringView(c.text.Format("m2.preview", "Plan: {0} items, {1} steps", args)));
+    }
+    // Essence and uni totals.
+    {
+        std::string line = c.text.Text("m2.cost-essence", "Essence");
+        line += ": 1600031 x" + std::to_string(plan.essenceTotal[0]) + ", 1600032 x" + std::to_string(plan.essenceTotal[1]);
+        ui->text(ui->user, StringView(line));
+    }
+    {
+        std::string line = c.text.Text("m2.cost-particle", "Particles");
+        line += ":";
+        for (int i = 0; i < equiphelper::kParticleCount; ++i)
+            if (plan.particleTotal[static_cast<std::size_t>(i)] > 0)
+                line += " " + std::to_string(700 + i) + " x" + std::to_string(plan.particleTotal[static_cast<std::size_t>(i)]);
+        line += "  " + c.text.Text("m2.cost-uni", "Uni") + " x" + std::to_string(plan.uniTotal);
+        ui->text(ui->user, StringView(line));
+    }
+    if (!plan.materialTotal.empty()) {
+        std::string line = c.text.Text("m2.cost-material", "Material");
+        line += ":";
+        for (const auto& [id, count] : plan.materialTotal) line += " " + std::to_string(id) + " x" + std::to_string(count);
+        ui->text(ui->user, StringView(line));
+    }
+    if (!plan.blocked.empty()) {
+        const auto n = Count(plan.blocked.size());
+        const std::string_view args[]{n};
+        ui->text(ui->user, StringView(c.text.Format("m2.blocked", "{0} items blocked:", args)));
+        std::map<int, int> byReason;
+        for (const auto& b : plan.blocked) ++byReason[static_cast<int>(b.reason)];
+        for (const auto& [reason, count] : byReason)
+            ui->text(ui->user, StringView("  " + EnhanceBlockName(c.text, static_cast<equiphelper::EnhanceBlock>(reason)) +
+                " x" + std::to_string(count)));
+    }
+
+    // M1: the Render thread relies only on the atomically published fatal pointer, never the Game
+    // domain's own c.enhanceFatal flag.
+    const bool canStart = !busy && !guids.empty() && fatal == nullptr;
+    TwoClickRun(c, ui, Action::Upgrade, guids, 0, es, static_cast<int>(plan.steps.size()), view->generation, canStart,
+        c.text.Text("m2.start", "Start enhancing"), c.text.Text("m2.confirm", "Confirm: start enhancing"), "enh");
+}
+
+// M4: piggy-bank smelt. Reclaims stored particles from enhanced white/green accessories before the
+// particle hits its cap.
+void DrawPiggy(Context& c, const CabbirdUiServiceV1* ui, const View* view, const OpView* op) {
+    if (!c.costs.Loaded()) {
+        // L9: show why the asset could not be used, as the enhance panel does.
+        ui->text(ui->user, StringView(c.text.Text("m4.disabled", "Piggy smelt is disabled: the cost asset could not be loaded") +
+            (c.costsError.empty() ? std::string{} : " (" + c.costsError + ")")));
+        return;
+    }
+    const bool busy = (op && op->active) || (view && (view->scanning || view->stale));
+    DrawOp(c, ui, op, Kind::Accessory);
+    ui->text(ui->user, StringView(c.text.Text("m4.particle", "Particle to refill")));
+    for (int i = 0; i < equiphelper::kParticleCount; ++i) {
+        if (ui->button_selected(ui->user, StringView(ParticleName(c.text, 700 + i) + "###pig-p" + std::to_string(i)), 0, 0, c.piggyChoice == i, 1)) {
+            if (c.piggyChoice != i) { c.piggyChoice = i; c.armed = false; }
+        }
+        if (i % 3 != 2 && i != equiphelper::kParticleCount - 1) ui->same_line(ui->user, 0, 8);
+    }
+    ui->separator(ui->user);
+    if (!view || !view->ready || !view->rows || !view->balancesRead) {
+        ui->text(ui->user, StringView(c.text.Text("m4.need-scan", "Scan the bag first (particle balances required)")));
+        return;
+    }
+    const int pid = 700 + c.piggyChoice;
+    const auto idx = static_cast<std::size_t>(c.piggyChoice);
+    const long long cur = view->balances.particle[idx], cap = view->balances.particleCap[idx];
+    if (cap <= 0) {
+        ui->text(ui->user, StringView(c.text.Text("m4.no-cap", "This particle's cap is unknown; smelt refused")));
+        return;
+    }
+    // M4/M5: the piggy plan excludes lock-rule and guard-protected items (enhanced exempt) and is
+    // rebuilt only when the scan, the chosen particle, the lock rule or the guards change.
+    const auto& keep = LockRule(c.draft, Kind::Accessory);
+    auto& cache = c.piggyCache;
+    if (!cache.valid || cache.generation != view->generation || cache.choice != c.piggyChoice ||
+        !(cache.keep == keep) || !(cache.guards == c.draft.guards)) {
+        const auto items = AccessoryItems(*view);
+        cache.plan = equiphelper::BuildPiggyPlan(items, pid, cur, cap, c.costs, keep, c.draft.guards);
+        cache.guids.clear();
+        cache.guids.reserve(cache.plan.selected.size());
+        for (const auto& e : cache.plan.selected) cache.guids.push_back(e.guid);
+        cache.generation = view->generation; cache.choice = c.piggyChoice;
+        cache.keep = keep; cache.guards = c.draft.guards; cache.valid = true;
+    }
+    const auto& plan = cache.plan;
+    const auto& guids = cache.guids;
+    {
+        const auto sel = Count(plan.selected.size()), over = Count(plan.overflow.size());
+        const std::string_view args[]{sel, over};
+        ui->text(ui->user, StringView(c.text.Format("m4.preview", "Will smelt {0}; {1} would overflow", args)));
+    }
+    {
+        const auto ret = std::to_string(plan.retTotal), after = std::to_string(plan.resultBalance), capText = std::to_string(cap);
+        const std::string_view args[]{ret, after, capText};
+        ui->text(ui->user, StringView(c.text.Format("m4.return", "Returns {0} particles -> {1} / {2}", args)));
+    }
+    const bool canStart = !busy && !guids.empty();
+    TwoClickRun(c, ui, Action::SmeltPiggy, guids, pid, equiphelper::EnhanceSettings{}, static_cast<int>(guids.size()),
+        view->generation, canStart,
+        c.text.Text("m4.start", "Start smelting"), c.text.Text("m4.confirm", "Confirm: smelt (irreversible)"), "pig");
+}
+
+void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    try {
+        if (!ui || ui->struct_size < sizeof(*ui) || !c.window.id) return;
+        // A first click is forgotten once the window was out of sight: closed or the overlay hidden
+        // (on_draw is not called then), or folded (no frame).
+        const auto now = GetTickCount64();
+        if (c.lastDrawAt == 0 || now - c.lastDrawAt > 500) c.armed = false;
+        c.lastDrawAt = now;
+        const automation::WindowFrame frame(c.windows, c.window);
+        if (!frame) { c.armed = false; return; }
+        c.seenAt.store(now);
+        const auto view = c.view.load();
+        if (view && view->ready && view->owner != c.ticksOwner) {
+            // Unticked guids belong to one account; another account starts with every row ticked.
+            c.excluded = {};
+            for (auto& version : c.excludedVersion) ++version;
+            c.ticksOwner = view->owner;
+            c.armed = false;
+        }
+        const auto op = c.op.load();
+        const auto fatal = c.fatal.load();
+        const auto locale = c.text.Locale();
+        const auto before = c.draft;
+        // M1 particle overview, always on top of the window.
+        DrawParticleBar(c, ui, view.get());
+        if (ui->begin_tab_bar(ui->user, StringView("equip-helper.tabs"), 0)) {
+            struct EndBar final { const CabbirdUiServiceV1* ui; ~EndBar() { ui->end_tab_bar(ui->user); } } bar{ui};
+            const auto tab = [&](const std::string& label, const char* id, Kind kind) {
+                if (!ui->begin_tab_item(ui->user, StringView(label + "###" + id), nullptr, 0, 1)) return;
+                struct EndItem final { const CabbirdUiServiceV1* ui; ~EndItem() { ui->end_tab_item(ui->user); } } item{ui};
+                if (c.tab != static_cast<int>(kind)) { c.tab = static_cast<int>(kind); c.armed = false; }
+                DrawKind(c, ui, view.get(), op.get(), kind, locale);
+            };
+            const auto panel = [&](const std::string& label, const char* id, int index, auto&& body) {
+                if (!ui->begin_tab_item(ui->user, StringView(label + "###" + id), nullptr, 0, 1)) return;
+                struct EndItem final { const CabbirdUiServiceV1* ui; ~EndItem() { ui->end_tab_item(ui->user); } } item{ui};
+                if (c.tab != index) { c.tab = index; c.armed = false; }
+                body();
+            };
+            tab(c.text.Text("tab.accessory", "Accessories"), "equip-helper.accessory", Kind::Accessory);
+            tab(c.text.Text("tab.soul", "Soul essences"), "equip-helper.soul", Kind::Soul);
+            panel(c.text.Text("tab.enhance", "Green enhance"), "equip-helper.enhance", 2,
+                  [&] { DrawEnhance(c, ui, view.get(), op.get(), fatal.get()); });
+            panel(c.text.Text("tab.piggy", "Piggy smelt"), "equip-helper.piggy", 3,
+                  [&] { DrawPiggy(c, ui, view.get(), op.get()); });
+        }
+        // Settings are handed to the Game domain, which persists them; the window does no I/O.
+        if (!(c.draft == before)) c.pendingSettings.store(std::make_shared<const Settings>(c.draft));
+    } catch (...) {}
+}
+
+// ---------------------------------------------------------------- Lifecycle
+
+CabbirdStatusV1 CABBIRD_CALL CleanupRuntime(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
+    try {
+        auto& c = *static_cast<Context*>(raw);
+        native::Runtime r(*api, &c.cache);
+        c.runner.Reset(r);
+        c.upgradeRunner.Reset(r);
+        c.scan = {};
+        return Ok();
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+// Nothing in the game needs restoring: a run only waits for replies. Only the reply inbox's GC
+// handles are released here, and an idle plugin skips the runtime so a stop while the game cannot
+// be entered (logged out, loading) does not fail the cleanup.
+CabbirdStatusV1 CABBIRD_CALL Cleanup(void* raw) noexcept {
+    try {
+        auto& c = *static_cast<Context*>(raw);
+        c.scan = {};
+        if (!c.runner.HasHandles() && !c.upgradeRunner.HasHandles()) { c.runner.Clear(); c.upgradeRunner.Clear(); return Ok(); }
+        const auto status = c.il2cpp->with_runtime_v2(c.il2cpp->user, CleanupRuntime, &c);
+        if (Succeeded(status)) return status;
+        const bool released = c.runner.ReleaseHandles(c.il2cpp) & c.upgradeRunner.ReleaseHandles(c.il2cpp);
+        return released ? Ok() : status;
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+CabbirdStatusV1 RegisterCleanup(Context& c) {
+    if (c.cleanup.id) return Ok();
+    return c.lifecycle->register_stop_cleanup(c.lifecycle->user, Cleanup, &c, &c.cleanup);
+}
+
+CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) noexcept {
+    if (!host || !output) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+    *output = nullptr;
+    try {
+        auto c = std::make_unique<Context>();
+        c->text = sdk::Localizer(host);
+        c->core = Query<CabbirdCoreServiceV1>(host, CABBIRD_CORE_SERVICE_V1_ID);
+        const auto* ui = Query<CabbirdUiServiceV1>(host, CABBIRD_UI_SERVICE_V1_ID);
+        c->windows = Query<CabbirdWindowServiceV1>(host, CABBIRD_WINDOW_SERVICE_V1_ID);
+        const auto extended = sdk::Host(host).Query<CabbirdIl2CppServiceV2>(CABBIRD_IL2CPP_SERVICE_V2_ID, 2);
+        c->il2cpp = extended && extended->struct_size >= sizeof(*extended.get()) ? extended.get() : nullptr;
+        c->lifecycle = Query<CabbirdGameLifecycleServiceV1>(host, CABBIRD_GAME_LIFECYCLE_SERVICE_V1_ID);
+        if (!c->core || !c->core->log || !c->core->plugin_directory ||
+            !ui || !ui->button || !ui->button_enabled || !ui->button_selected || !ui->checkbox || !ui->checkbox_square ||
+            !ui->slider_float || !ui->input_uint32 || !ui->text || !ui->same_line || !ui->separator || !ui->set_next_item_width ||
+            !ui->begin_child || !ui->end_child || !ui->begin_table || !ui->table_next_row || !ui->table_next_column || !ui->end_table ||
+            !ui->begin_tab_bar || !ui->end_tab_bar || !ui->begin_tab_item || !ui->end_tab_item ||
+            !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->begin || !c->windows->end ||
+            !c->il2cpp || !c->il2cpp->with_runtime_v2 || !c->il2cpp->release_handles ||
+            !c->lifecycle || !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup)
+            return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
+        const auto bound = c->config.Bind(host, kSettingsId, Schema());
+        if (!Succeeded(bound)) return bound;
+        if (const auto saved = c->config.Read()) {
+            bool restored{};
+            try {
+                const auto settings = saved->get<Settings>();
+                if (Valid(settings)) { c->settings = settings; restored = true; }
+            } catch (...) {}
+            if (!restored) Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "saved settings are invalid; defaults retained");
+        }
+        c->draft = c->settings;
+        // M7: particles 707/708 are gold-only and never enhance green gear; force them off at load so
+        // a stale or hand-edited config cannot enable them (the window also forces this each frame).
+        c->settings.enhanceParticles[7] = c->settings.enhanceParticles[8] = false;
+        c->draft.enhanceParticles[7] = c->draft.enhanceParticles[8] = false;
+        std::size_t size{};
+        auto status = c->core->plugin_directory(c->core->user, nullptr, &size);
+        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_BUFFER_TOO_SMALL) return status;
+        std::string directory(size, '\0');
+        status = c->core->plugin_directory(c->core->user, directory.data(), &size);
+        if (!Succeeded(status)) return status;
+        while (!directory.empty() && directory.back() == '\0') directory.pop_back();
+        const std::filesystem::path assets = std::filesystem::path(std::u8string_view(
+            reinterpret_cast<const char8_t*>(directory.data()), directory.size())) / "assets";
+        if (!c->names.Load(assets / "equip-names.json", c->text.Locale()))
+            Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "assets/equip-names.json could not be read; the client's own names are shown");
+        // The offline cost asset drives the enhance preview and the piggy plan. Without it those
+        // features stay disabled (the window says why); the particle overview still works.
+        if (!c->costs.Load(assets / "equip-costs.json")) {
+            c->costsError = c->costs.Error();
+            Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "assets/equip-costs.json could not be used: " + c->costsError);
+        }
+        const auto cleanup = RegisterCleanup(*c);
+        if (!Succeeded(cleanup)) return cleanup;
+        *output = c.release();
+        return Ok();
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+
+CabbirdStatusV1 CABBIRD_CALL Start(void* raw) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    try {
+        // Registered in Load; registered again should a host ever start a stopped plugin.
+        const auto cleanup = RegisterCleanup(c);
+        if (!Succeeded(cleanup)) return cleanup;
+        CabbirdWindowSpecV1 spec{sizeof(spec)};
+        spec.id = StringView("equip-helper-main");
+        const auto title = c.text.Text("window.title", "Equip Helper");
+        spec.title = StringView(title);
+        spec.initial_width = 1040; spec.initial_height = 640;
+        spec.minimum_width = 640; spec.minimum_height = 320;
+        return c.windows->register_window(c.windows->user, &spec, &c.window);
+    } catch (...) { return Status(CABBIRD_STATUS_V1_FAILED); }
+}
+
+// Every step runs even when an earlier one fails; the first failure is returned.
+CabbirdStatusV1 CABBIRD_CALL Stop(void* raw, std::uint32_t) noexcept {
+    auto& c = *static_cast<Context*>(raw);
+    CabbirdStatusV1 result = Ok();
+    const auto keep = [&](const CabbirdStatusV1& status) {
+        if (!Succeeded(status) && status.code != CABBIRD_STATUS_V1_NOT_FOUND && Succeeded(result)) result = status;
+    };
+    try {
+        if (const auto pending = c.pendingSettings.exchange(nullptr)) {
+            c.settings = *pending;
+            static_cast<void>(c.config.Queue(Json(c.settings)));
+        }
+        if (!c.config.Stop()) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "settings could not be saved");
+    } catch (...) { keep(Status(CABBIRD_STATUS_V1_FAILED)); }
+    try {
+        if (c.window.id) keep(c.windows->release_window(c.windows->user, c.window));
+    } catch (...) { keep(Status(CABBIRD_STATUS_V1_FAILED)); }
+    c.window = {};
+    try {
+        if (c.cleanup.id) keep(c.lifecycle->unregister_stop_cleanup(c.lifecycle->user, c.cleanup));
+    } catch (...) { keep(Status(CABBIRD_STATUS_V1_FAILED)); }
+    c.cleanup = {};
+    if (!c.runner.ReleaseHandles(c.il2cpp)) keep(Status(CABBIRD_STATUS_V1_FAILED));
+    if (!c.upgradeRunner.ReleaseHandles(c.il2cpp)) keep(Status(CABBIRD_STATUS_V1_FAILED));
+    try {
+        c.command.store(nullptr);
+        c.view.store(nullptr);
+        c.op.store(nullptr);
+        c.pendingSettings.store(nullptr);
+        c.seenAt.store(0);
+        // M2: the fatal latch (c.fatal and c.enhanceFatal) is deliberately not cleared here; it is the
+        // enhance safety gate and must survive a disable/enable, releasing only when the plugin is
+        // reloaded (a fresh Context). Every other piece of state below is reset as before.
+        c.piggyParticle = 0;
+        c.scan = {};
+        c.tables.Clear();
+        c.cache = native::Cache{};
+        c.nextTick = c.retryAt = c.heldUntil = 0;
+        c.failures = 0;
+        c.rescan = false;
+        c.lastError.clear();
+        c.armed = false;
+        c.armedIds.clear();
+        c.ticksOwner = 0;
+        c.lastDrawAt = 0;
+        c.excluded = {};
+        c.excludedVersion = {};
+        c.derived = {};
+        c.selections = {};
+        c.enhanceCache = {};
+        c.piggyCache = {};
+        c.openSection.clear();
+        c.sectionPage.clear();
+    } catch (...) { keep(Status(CABBIRD_STATUS_V1_FAILED)); }
+    return result;
+}
+
+void CABBIRD_CALL Unload(void* raw) noexcept {
+    try { delete static_cast<Context*>(raw); } catch (...) {}
+}
+} // namespace
+
+CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1* d) {
+    if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
+        return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
+    d->id = StringView(kId);
+    d->name = StringView("Equip Helper");
+    d->author = StringView("Sakuya");
+    d->version = StringView("0.2.0");
+    d->struct_size = sizeof(*d);
+    d->api_minor = CABBIRD_PLUGIN_API_V1_MINOR;
+    d->on_load = Load;
+    d->on_start = Start;
+    d->on_stop = Stop;
+    d->on_unload = Unload;
+    d->on_update = Update;
+    d->on_draw = Draw;
+    return Ok();
+}

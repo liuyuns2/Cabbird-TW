@@ -1,0 +1,97 @@
+diff --git a/plugins/DamageStats/locales/zh-TW.json b/plugins/DamageStats/locales/zh-TW.json
+index 9a6b225..5c574ee 100644
+--- a/plugins/DamageStats/locales/zh-TW.json
++++ b/plugins/DamageStats/locales/zh-TW.json
+@@ -8,7 +8,7 @@
+     "language.japanese": "日本語",
+     "report.preview": "戰鬥快照",
+     "report.open": "完整戰報",
+-    "report.refresh": "重新整理本場快照",
++    "report.refresh": "刷新本場快照",
+     "party.self": "本人",
+     "party.teammate": "隊友 {0}",
+     "party.participant": "P{0}",
+@@ -156,7 +156,7 @@
+     "live.dps": "總 DPS",
+     "live.total": "總傷害",
+     "live.overlay": "顯示懸浮榜",
+-    "live.layout": "懸浮榜布局",
++    "live.layout": "懸浮榜版面",
+     "live.x": "水平位置 %",
+     "live.y": "垂直位置 %",
+     "live.zoom": "縮放",
+@@ -179,7 +179,7 @@
+     "error.exists": "匯出檔案已存在",
+     "history.show": "已儲存的戰鬥",
+     "history.folder": "戰鬥檔案目錄",
+-    "history.refresh": "重新整理歷史",
++    "history.refresh": "刷新歷史",
+     "history.error": "無法讀取戰鬥檔案目錄",
+     "history.empty": "此目錄中沒有戰鬥檔案",
+     "history.open": "開啟",
+diff --git a/plugins/EquipHelper/locales/zh-TW.json b/plugins/EquipHelper/locales/zh-TW.json
+index dcc5321..6b9e9ff 100644
+--- a/plugins/EquipHelper/locales/zh-TW.json
++++ b/plugins/EquipHelper/locales/zh-TW.json
+@@ -9,7 +9,7 @@
+     "mode.lock": "鎖定規則",
+     "mode.smelt": "熔煉規則",
+     "mode.decompose": "分解規則",
+-    "action.refresh": "重新整理",
++    "action.refresh": "刷新",
+     "action.settings": "設定",
+     "action.lock": "鎖定 {0} 件",
+     "action.unlock": "解鎖 {0} 件",
+diff --git a/plugins/KiboSkillAuto/locales/zh-TW.json b/plugins/KiboSkillAuto/locales/zh-TW.json
+index b9e612b..9687c56 100644
+--- a/plugins/KiboSkillAuto/locales/zh-TW.json
++++ b/plugins/KiboSkillAuto/locales/zh-TW.json
+@@ -28,7 +28,7 @@
+     "status.line1": "Lua VM: {0} | 模組: {1} | 場景: {2} | 階段: {3} ({4})",
+     "status.line2": "已完成輪數: {0} | 確認施放: {1} | 連續停滯: {2}/{3} | 目前批次: {4}",
+     "status.error": "錯誤: {0}",
+-    "status.dungeon": "自動識別副本: id={0} [{1}] {2} | 進本模式: {3}",
++    "status.dungeon": "自動辨識副本: id={0} [{1}] {2} | 進本模式: {3}",
+     "status.abyss_info": "目標深淵關卡: 塑流圜影Ⅰ (levelId=10001, dungeonId=34760) | 狀態: {0}",
+     "farm.title": "刷取方案:",
+     "farm.daily": "日常委託（銀光閃閃 Lv1）",
+@@ -63,7 +63,7 @@
+     "log.title": "最近日誌:",
+     "wf.summary1": "圖鑑總數: {0} | 已滿50: {1} | 可自動刷: {2} | 缺閒置: {3} | 預計: {4}批 / {5}輪",
+     "wf.summary2": "小屋庫存: 總計 {0} 隻 | 閒置 {1} 隻 | 打工/派遣 {2} 隻",
+-    "wf.refresh": "重新整理排班與列表",
++    "wf.refresh": "刷新排班與列表",
+     "wf.preview_title": "工作流排班預覽（前 60 批）:",
+     "wf.filter": "按名稱/ID篩選",
+     "col.batch": "批次",
+diff --git a/plugins/ObjectInspector/locales/zh-TW.json b/plugins/ObjectInspector/locales/zh-TW.json
+index 26ded59..ebfb1c2 100644
+--- a/plugins/ObjectInspector/locales/zh-TW.json
++++ b/plugins/ObjectInspector/locales/zh-TW.json
+@@ -54,7 +54,7 @@
+     "col.member": "成員",
+     "col.key": "鍵",
+     "col.value": "值",
+-    "btn.refresh": "重新整理",
++    "btn.refresh": "刷新",
+     "btn.search": "搜尋",
+     "btn.prev": "上一頁",
+     "btn.continue_scan": "繼續掃描",
+@@ -151,7 +151,7 @@
+     "err.no_member_backup": "該成員沒有可還原的原始備份",
+     "err.dict_index_unsupported": "字典不支援依索引寫入，請依鍵修改",
+     "err.dict_key_not_found": "找不到指定的字典鍵",
+-    "err.dict_key_ambiguous": "字典鍵存在歧義，請重新整理後重試或指定精確鍵物件 ID",
++    "err.dict_key_ambiguous": "字典鍵存在歧義，請刷新後重試或指定精確鍵物件 ID",
+     "err.array_restore_conflict": "陣列元素已被遊戲修改，已跳過還原以避免覆寫",
+     "err.list_restore_conflict": "清單元素已發生變化，已跳過還原以避免覆寫其他項目",
+     "err.dict_restore_conflict": "字典項目已被刪除或遭遊戲修改，已跳過還原",
+@@ -171,7 +171,7 @@
+     "err.property_getter_failed": "讀取屬性失敗",
+     "err.invoke_failed": "呼叫方法失敗",
+     "err.collection_read_failed": "讀取集合項目失敗",
+-    "err.collection_target_changed": "目標集合元素自快照以來已變更，請重新整理後再編輯",
++    "err.collection_target_changed": "目標集合元素自快照以來已變更，請刷新後再編輯",
+     "err.ugui_slow_fallback": "UI 備援掃描超出單影格預算且無進展",
+     "col.truncated_limit": "集合列舉已達到掃描上限，後續項目未顯示",
+     "col.historical_readonly": "清單驗證跨越多個影格，目前僅以唯讀方式顯示歷史快照",

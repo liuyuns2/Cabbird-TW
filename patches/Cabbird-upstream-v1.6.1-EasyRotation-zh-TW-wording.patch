@@ -1,0 +1,13 @@
+diff --git a/plugins/EasyRotation/locales/zh-TW.json b/plugins/EasyRotation/locales/zh-TW.json
+index 1562617..4d8f091 100644
+--- a/plugins/EasyRotation/locales/zh-TW.json
++++ b/plugins/EasyRotation/locales/zh-TW.json
+@@ -9,7 +9,7 @@
+     "toggle.chiyo-skill": "源千代 - 自動星鳴技／補火循環（僅0弦）",
+     "toggle.quick-charge": "快速蓄力攻擊",
+     "toggle.logging": "記錄技能狀態",
+-    "error.lua": "Lua 模組執行失敗，詳見執行日誌",
++    "error.lua": "Lua 模組執行失敗，詳見錯誤日誌",
+     "toggle.auto-parry": "自動閃避／彈反",
+     "slider.parry-lead": "格擋提前（tick）",
+     "slider.dodge-lead": "閃避提前（tick）",
