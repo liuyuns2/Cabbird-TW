@@ -1,0 +1,159 @@
+diff --git a/README.md b/README.md
+index 6440f15..3a87114 100644
+--- a/README.md
++++ b/README.md
+@@ -65,7 +65,7 @@
+ | **Buff 管理** | 按名称与目标选择原生 Buff，收藏、查看剩余时间并按需停用 |
+ | **试用奇波** | 本地奇波试用、属性与因子、皮肤、预设、编队和骑乘 |
+ | **外观与角色试用** | 本地衣柜、角色和奇波皮肤、宿舍外观，以及角色试用与等级、突破、星级、品阶 |
+-| **特殊宿舍服装** | 外穿已拥有的专属宿舍造型，特定造型支持衣物贴合与分部位不透明度 |
++| **特殊宿舍服装** | 外穿专属宿舍造型（本整合版不检查是否已拥有），特定造型支持衣物贴合与分部位不透明度 |
+ | **奇波家园** | 背包、种子、建筑与奇波资料导出，按规则筛选并确认分批放生结果 |
+ | **家园自动化** | 浇水、收获、补种、牧场收取、建筑与中心奖励，自动收获与牧场按分钟错峰批量处理，领奖可静默奖励窗与同等级家园经验飘字，石磨按目标或黑白名单加工作物 |
+ | **自动购买** | 从家园与尤尼 NPC 商店购买勾选的商品，按库存与保留余额逐项购买 |
+diff --git a/cmake/CabbirdBuiltinPlugins.cmake b/cmake/CabbirdBuiltinPlugins.cmake
+index 131107f..9073efe 100644
+--- a/cmake/CabbirdBuiltinPlugins.cmake
++++ b/cmake/CabbirdBuiltinPlugins.cmake
+@@ -122,7 +122,7 @@ target_compile_options(DormOutfit PRIVATE /utf-8)
+ cabbird_add_plugin(SpecialDormOutfit
+     SOURCES plugins/SpecialDormOutfit/plugin.cpp
+     MANIFEST plugins/SpecialDormOutfit/manifest.json
+-    PACKAGE_NAME SpecialAppearanceandOpacity)
++    PACKAGE_NAME SpecialDormOutfit)
+ target_link_libraries(SpecialDormOutfit PRIVATE nlohmann_json::nlohmann_json)
+ target_compile_options(SpecialDormOutfit PRIVATE /utf-8)
+ # This source project contains only the ownership-restricted implementation.
+diff --git a/cmake/RemoveRetiredPluginPackages.cmake b/cmake/RemoveRetiredPluginPackages.cmake
+index 5603426..6bea1a5 100644
+--- a/cmake/RemoveRetiredPluginPackages.cmake
++++ b/cmake/RemoveRetiredPluginPackages.cmake
+@@ -4,9 +4,10 @@ if(NOT CABBIRD_PLUGIN_ROOT)
+     message(FATAL_ERROR "Retired package cleanup requires a plugin root")
+ endif()
+ file(REAL_PATH "${CABBIRD_PLUGIN_ROOT}" cabbird_plugin_root)
+-# This build keeps DormOutfit and AppearanceTools, which upstream retired. The old SpecialDormOutfit
+-# folders still go: that plugin now installs as SpecialAppearanceandOpacity.
+-foreach(cabbird_retired_package IN ITEMS SpecialDormOutfit SpecialOutfit)
++# This build keeps DormOutfit and AppearanceTools, which upstream retired. SpecialDormOutfit keeps its
++# folder name here too: the launcher update only overwrites files, so a renamed folder would leave
++# the old copy behind and the host would refuse both for sharing one plugin id.
++foreach(cabbird_retired_package IN ITEMS SpecialAppearanceandOpacity SpecialOutfit)
+     set(cabbird_package "${cabbird_plugin_root}/${cabbird_retired_package}")
+     if(NOT EXISTS "${cabbird_package}" AND NOT IS_SYMLINK "${cabbird_package}")
+         continue()
+diff --git a/docs/user-guide/built-in-plugins.md b/docs/user-guide/built-in-plugins.md
+index 75f9a42..e3fca38 100644
+--- a/docs/user-guide/built-in-plugins.md
++++ b/docs/user-guide/built-in-plugins.md
+@@ -40,7 +40,7 @@
+ | Buff 管理（Buff Tools） | `carolbicsi.buff-tools` | CarolBicsi | 原生 Buff 筛选、收藏、应用与停用 |
+ | 试用奇波（Trial Kibo） | `wz.trial-kibo` | W//Z | 本地试用奇波、属性、因子、皮肤、预设、编队与骑乘 |
+ | 外观与角色试用（Appearance Tools） | `cabbird.appearance-tools` | Cabbird / CarolBicsi | 衣柜、角色和奇波皮肤、宿舍外观、本地角色试用与属性 |
+-| 特殊宿舍服装（SpecialDormOutfit） | `cabbird.special-dorm-outfit` | Lazarites | 自动发现专属宿舍造型，确认拥有后外穿，特定造型支持衣物贴合与分部位不透明度 |
++| 特殊宿舍服装（SpecialDormOutfit） | `cabbird.special-dorm-outfit` | Lazarites | 自动发现专属宿舍造型并外穿（本整合版不检查是否已拥有），特定造型支持衣物贴合与分部位不透明度 |
+ | 奇波家园（Home Inventory） | `carolbicsi.home-inventory` | CarolBicsi | 背包、种子、建筑与奇波资料导出，筛选并确认分批放生 |
+ | 奇波放生（Kibo Release） | `cabbird.kibo-release` | Cabbird / Sakuya | 按规则放生、批量锁定或解锁仓库奇波，并导出包裹、家园与奇波数据 |
+ | 奇波技能图鉴自动机（Kibo Skill Auto） | `mayuzumi.kibo-skill-auto` | mayuzumi | 读取图鉴主动技能任务与小屋闲置奇波，编排 3 槽工作流（支持同种奇波、默认排除打工奇波），支持日常委托（银光闪闪 Lv1）与日渡尘影（塑流圜影Ⅰ，独立编队不改大世界队伍 + 一键重开）双方案循环施放主动技能直到满 50 次 |
+@@ -703,7 +703,7 @@ ABI 不一致、或该入口已被其他插件占用（BetterPose 也钩同一
+ 
+ ## 特殊宿舍服装（SpecialDormOutfit）
+ 
+-按游戏表自动发现本机角色的专属宿舍造型，普通宿舍睡衣不在选单中。进入自己的宿舍后，以游戏同步的宿舍拥有记录逐项确认造型，已拥有的造型才提供应用开关。失去拥有状态或无法确认时，恢复已有的显示模型。展开角色条目并勾选是否应用后，点击窗口顶部“应用／重建已选造型”；重新加载插件后仍需手动应用。全局设置包括总开关、角色界面／PV 模型和衣物惯性，随应用按钮生效。
++按游戏表自动发现本机角色的专属宿舍造型，普通宿舍睡衣不在选单中。本整合版不检查是否已拥有造型，每个造型都提供应用开关；专属宿舍外观仍只套用到原皮。展开角色条目并勾选是否应用后，点击窗口顶部“应用／重建已选造型”；重新加载插件后仍需手动应用。全局设置包括总开关、角色界面／PV 模型和衣物惯性，随应用按钮生效。
+ 
+ 小玉、米砂的特定造型支持实时衣物不透明度和本地肤色覆盖。其他造型使用通用的骨骼映射。小玉分为双层蕾丝袖子、外衣与装饰、内裤、丝袜四组；米砂分为外衣与装饰、内裤、丝袜三组，均为 0–100%，眼罩独立跟随头部且不参与透明度调整。设置由宿主保存，停用时恢复原模型。
+ 
+diff --git a/plugins/SpecialDormOutfit/README.md b/plugins/SpecialDormOutfit/README.md
+index 4895298..6781d37 100644
+--- a/plugins/SpecialDormOutfit/README.md
++++ b/plugins/SpecialDormOutfit/README.md
+@@ -2,7 +2,7 @@
+ 
+ 作者與維護者：Lazarites；目前版本：1.2.1
+ 
+-本插件提供專屬宿舍外觀外穿、部分造型的分項不透明度，以及源千代商城直購外觀的和服顯示開關。原始碼目錄及構建 target 沿用 SpecialDormOutfit；發布資料夾與壓縮檔使用 SpecialAppearanceandOpacity，入口維持 plugin.dll
++本插件提供專屬宿舍外觀外穿、部分造型的分項不透明度，以及源千代商城直購外觀的和服顯示開關。原始碼目錄及構建 target 沿用 SpecialDormOutfit；本整合版的發布資料夾也沿用 SpecialDormOutfit（本家改用 SpecialAppearanceandOpacity；啟動器更新只覆蓋檔案，改名會留下舊資料夾），入口維持 plugin.dll
+ 
+ ## 造型與操作
+ 
+@@ -14,19 +14,15 @@
+ - 選定「是否應用」後按「套用／重建已選造型」提交選擇；已套用造型的不透明度、膚色與和服開關可即時調整
+ - 疑難排解、全局設定與造型分類為大選單，角色造型為縮排小選單，展開／收合使用 ASCII + / -；列高由宿主按目前字體及內距自動計算
+ 
+-## 限制版的持有與穿戴條件
++## 本整合版：不檢查持有
+ 
+-本專案固定執行持有及穿戴檢查，沒有停用限制的構建選項。宿舍外觀採用 PR #255 的 HomeDormHeroBackGroundData 同步場景道具解鎖記錄，不以背包道具數量判定；必須先進入自己的宿舍取得同步資料。商城外觀讀取原生 HeroStore.heroOwnedClothingDic，並從 TDHeroClothingTable 解析千代商城服裝 ID
++本整合版關閉持有檢查（`plugin.cpp` 的 `kOwnershipLock` 設為 false），所有專屬宿舍外觀不論是否已購買都提供「是否應用」開關，也不必先進入宿舍同步資料。原本與持有檢查綁在一起的「專屬宿舍外觀只套用到原皮」規則改由 `kOriginalSkinOnly` 保留
+ 
+-宿舍在 isHasInit 後、商城在本機玩家單位與服裝字典可取得後，各讀取一次持有結果。結果只保存在記憶體，退登清理或玩家 ID 改變時失效，切圖不重查；當次登入新購買的外觀須重新登入後判定。商城目前沒有額外的「服裝清單同步完成」訊號，登入初期的資料就緒時機仍需持有／未持有帳號實測確認
++商城功能只處理玩家已穿戴且載入完成的千代商城外觀，不替玩家換裝，不在原皮上複製商城模型，也不修改伺服器持有紀錄
+ 
+-確認持有才顯示操作選項，確認未持有則顯示「偵測到未購買對應外觀，將不開放使用」；尚未取得必要資料時不開放套用，並提示同步所需條件。限制不只存在於介面，執行選擇也檢查持有結果
++本專案不含一般版 NativeStoreLook 換裝元件或相關服裝選擇寫入、編隊重建程式
+ 
+-專屬宿舍外觀只套用到原皮。商城功能只處理玩家已穿戴且載入完成的千代商城外觀，不替玩家換裝，不在原皮上複製商城模型，也不修改伺服器持有紀錄
+-
+-本專案不含一般版 NativeStoreLook 換裝元件或相關服裝選擇寫入、編隊重建程式。一般測試版由另一份來源維護，不屬於此 PR
+-
+-最後一次「套用」提交的選擇會保留於切換區域期間；宿主玩家快照恢復有效且世界 ID 或實際場景改變時，重新載入一次模型。同區域不週期性強制重建，持有與原皮／商城穿戴條件仍需通過；切圖不重查持有結果
++最後一次「套用」提交的選擇會保留於切換區域期間；宿主玩家快照恢復有效且世界 ID 或實際場景改變時，重新載入一次模型。同區域不週期性強制重建，原皮／商城穿戴條件仍需通過
+ 
+ ## 商城和服開關
+ 
+@@ -42,7 +38,7 @@
+ 
+ ## 安裝與疑難排解
+ 
+-關閉遊戲後，完整替換 Cabbird/plugins 下的同 ID 舊插件資料夾，僅保留一份 SpecialAppearanceandOpacity。不要同時保留 SpecialDormOutfit、SpecialOutfit 或另一個同 ID 變體。插件 ID cabbird.special-dorm-outfit、設定 ID special-dorm-outfit-settings、視窗 ID special-dorm-outfit 維持不變，沿用既有設定，並遷移 #255 的佩佩動態設定鍵
++關閉遊戲後，完整替換 Cabbird/plugins 下的同 ID 舊插件資料夾，本整合版僅保留一份 SpecialDormOutfit。不要同時保留 SpecialAppearanceandOpacity、SpecialOutfit 或另一個同 ID 變體。插件 ID cabbird.special-dorm-outfit、設定 ID special-dorm-outfit-settings、視窗 ID special-dorm-outfit 維持不變，沿用既有設定，並遷移 #255 的佩佩動態設定鍵
+ 
+ 專屬宿舍外觀須以原皮套用，商城外觀則以該外觀使用即可
+ 本插件分為付費、免費兩個部分，需要持有對應皮膚後才可使用
+diff --git a/plugins/SpecialDormOutfit/locales/zh-CN.json b/plugins/SpecialDormOutfit/locales/zh-CN.json
+index e12c9a6..4547f57 100644
+--- a/plugins/SpecialDormOutfit/locales/zh-CN.json
++++ b/plugins/SpecialDormOutfit/locales/zh-CN.json
+@@ -21,7 +21,7 @@
+     "opacity.underwear": "内裤不透明度",
+     "opacity.stockings": "丝袜不透明度",
+     "troubleshooting.title": "疑难排解",
+-    "troubleshooting.help": "专属宿舍外观须以原皮套用，商城外观则以该外观使用即可\n本插件分为付费、免费两个部分，需要持有对应皮肤后才可使用\n如发现建模有扭曲、异常等问题，请先停用对应造型，并于 Cabbird DC 群组联系 DC/@1yuz3._，\n并附上启动器所在文件夹下的 Cabbird\\logs\\cabbird-runtime.jsonl 及问题发生之位置和情况",
++    "troubleshooting.help": "专属宿舍外观须以原皮套用，商城外观则以该外观使用即可\n如发现建模有扭曲、异常等问题，请先停用对应造型，并于 Cabbird DC 群组联系 DC/@1yuz3._，\n并附上启动器所在文件夹下的 Cabbird\\logs\\cabbird-runtime.jsonl 及问题发生之位置和情况",
+     "character.chiyo": "源千代",
+     "outfit.chiyo-dorm": "专属宿舍外观",
+     "outfit.original": "原始服装",
+diff --git a/plugins/SpecialDormOutfit/plugin.cpp b/plugins/SpecialDormOutfit/plugin.cpp
+index 1374285..1ea27fe 100644
+--- a/plugins/SpecialDormOutfit/plugin.cpp
++++ b/plugins/SpecialDormOutfit/plugin.cpp
+@@ -19,7 +19,9 @@
+ namespace {
+ using namespace cabbird::plugins;using namespace cabbird::plugins::automation;
+ using cabbird::plugins::native::Object;using cabbird::sdk::Ok;using cabbird::sdk::Localizer;using Clock=std::chrono::steady_clock;
+-constexpr bool kOwnershipLock=true;
++// This build lets every dorm look be worn without owning it. The original-skin rule is kept on its own.
++constexpr bool kOwnershipLock=false;
++constexpr bool kOriginalSkinOnly=true;
+ constexpr bool kEquippedCostumeOnly=true;
+ constexpr auto kWorld="Lens.Gameplay.Modules.Azur.AzurWorld";constexpr auto kTable="Azur.Gameplay.Table.";
+ struct LookSettings{bool enabled{},skinTone{true},shoes{true},kimono{true};std::array<float,5> opacity{100,100,100,100,100};};
+@@ -106,7 +108,7 @@ void DiscoverDormLooks(special_dorm::Runtime& r,Context& c){
+  }
+  std::sort(looks.begin(),looks.end(),[](const auto& a,const auto& b){return a.key<b.key;});c.dormLooks=std::move(looks);c.catalog.Write().looks=c.dormLooks;c.catalog.Publish();
+ }
+-bool Allowed(const Context& c,const std::string& key){return c.ownership.OwnedKey(key);}
++bool Allowed(const Context& c,const std::string& key){if constexpr(!kOwnershipLock)return true;else return c.ownership.OwnedKey(key);}
+ std::vector<HeroRow> ReadSelected(special_dorm::Runtime& r,const Context& c,const Settings& settings){
+  if(!settings.enabled)return {};std::map<int,int> selected;
+  for(const auto& look:c.dormLooks){auto it=settings.looks.find(look.key);if(it!=settings.looks.end()&&it->second.enabled&&Allowed(c,look.key))selected.try_emplace(look.hero,look.unit);}
+@@ -120,7 +122,7 @@ std::vector<HeroRow> ReadSelected(special_dorm::Runtime& r,const Context& c,cons
+   int id=r.Read<int>(hero,"configId","System.Int32");auto target=selected.find(id);if(target==selected.end())continue;
+   int clothing=r.Read<int>(hero,"clothingId","System.Int32");int unit=Int(r,Row(r,"TDHeroClothing",clothing>0?clothing:id),"get_unitId");
+   if constexpr(kEquippedCostumeOnly){if(target->second==104045&&unit!=104045)continue;}
+-  if constexpr(kOwnershipLock){if(target->second!=104045&&unit!=Int(r,Row(r,"TDHeroClothing",id),"get_unitId"))continue;}
++  if constexpr(kOriginalSkinOnly){if(target->second!=104045&&unit!=Int(r,Row(r,"TDHeroClothing",id),"get_unitId"))continue;}
+   if(unit>0&&(unit!=target->second||target->second==104045))rows.push_back({id,unit,target->second});
+  }return rows;
+ }

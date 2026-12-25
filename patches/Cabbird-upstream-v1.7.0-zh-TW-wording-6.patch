@@ -1,0 +1,67 @@
+diff --git a/plugins/GlobalExtermination/locales/zh-TW.json b/plugins/GlobalExtermination/locales/zh-TW.json
+index 0bdf037..2993b42 100644
+--- a/plugins/GlobalExtermination/locales/zh-TW.json
++++ b/plugins/GlobalExtermination/locales/zh-TW.json
+@@ -3,8 +3,8 @@
+   "locale": "zh-TW",
+   "messages": {
+     "window.title": "全圖滅絕計畫",
+-    "plugin.description": "6點起來刷了7天蝴蝶，連個閃光蛋都沒孵出來，既然你不給，我只能選擇此路（數學期望都不帶你這樣玩的），\n功能簡介：全圖巡迴新芽山谷與弗利斯城邦的奇波刷新組，到點後用遊戲自身的傷害管線滅掉已載入的全部合法普通奇波；特殊奇波（星雲伊歐、絨心布里尼、閃光、異色、星彩、閃光星彩、閃光異色）一律不殺，路線可選全圖或蝴蝶/蝙蝠，\n原理機制：不傳送玩家，按伺服器同步的地圖刷新對象移動AOI載入視窗並擴大用戶端載入範圍，讓附近奇波在用戶端實例化；點位用靜態刷新點配合貪心聚簇規劃，最大化單點覆蓋並對剩餘刷新點補漏，隨後用遊戲自身傷害管線擊殺合法普通奇波，靠死亡事件精確計數；每張圖串行清完再切圖，清空後等刷新冷卻再循環，\n注意事項：本遊戲最佳化較差且存在記憶體洩漏，停止循環後需大退遊戲才能重新看到特殊奇波（長時間擊殺會導致用戶端奇波對象生成異常），實測每天可獲得特殊奇波 15 隻（凌晨4:00後殺圖），",
+-    "notice.text": "注意事項：本遊戲最佳化較差且存在記憶體洩漏，停止循環後需大退遊戲才能重新看到特殊奇波（長時間擊殺會導致用戶端奇波對象生成異常），實測每天可獲得特殊奇波 15 隻（凌晨4:00後殺圖），",
++    "plugin.description": "6點起來刷了7天蝴蝶，連個閃光蛋都沒孵出來，既然你不給，我只能選擇此路（數學期望都不帶你這樣玩的），\n功能簡介：全圖巡迴新芽山谷與弗利斯城邦的奇波刷新組，到點後用遊戲自身的傷害管線滅掉已載入的全部合法普通奇波；特殊奇波（星雲伊歐、絨心布里尼、閃光、異色、星彩、閃光星彩、閃光異色）一律不殺，路線可選全圖或蝴蝶/蝙蝠，\n原理機制：不傳送玩家，依伺服器同步的地圖刷新物件移動AOI載入視窗並擴大用戶端載入範圍，讓附近奇波在用戶端實例化；點位用靜態刷新點配合貪心聚簇規劃，最大化單點覆蓋並對剩餘刷新點補漏，隨後用遊戲自身傷害管線擊殺合法普通奇波，靠死亡事件精確計數；每張圖串行清完再切圖，清空後等刷新冷卻再循環，\n注意事項：本遊戲最佳化較差且存在記憶體洩漏，停止循環後需大退遊戲才能重新看到特殊奇波（長時間擊殺會導致用戶端奇波物件生成異常），實測每天可獲得特殊奇波 15 隻（凌晨4:00後殺圖），",
++    "notice.text": "注意事項：本遊戲最佳化較差且存在記憶體洩漏，停止循環後需大退遊戲才能重新看到特殊奇波（長時間擊殺會導致用戶端奇波物件生成異常），實測每天可獲得特殊奇波 15 隻（凌晨4:00後殺圖），",
+     "button.start": "開始循環",
+     "button.stop": "停止循環",
+     "phase.idle": "空閒",
+@@ -49,7 +49,7 @@
+     "log.scene_done": "地圖 {0} 已清空 累計擊殺 {1}",
+     "log.pass_done": "已選地圖全部清空 等待刷新",
+     "log.no_points": "全圖點位資料不可用",
+-    "log.save": "全圖滅絕計畫設置儲存失敗",
++    "log.save": "全圖滅絕計畫設定儲存失敗",
+     "status.species": "蝴蝶 {0} 蝙蝠 {1} 其他 {2}",
+     "hint.no_switch": "沒有啟用任何擊殺目標",
+     "hint.no_weekly": "所選地圖沒有每週boss",
+diff --git a/plugins/HomeAutomation/locales/zh-TW.json b/plugins/HomeAutomation/locales/zh-TW.json
+index 1f15167..d6c5c11 100644
+--- a/plugins/HomeAutomation/locales/zh-TW.json
++++ b/plugins/HomeAutomation/locales/zh-TW.json
+@@ -203,7 +203,7 @@
+     "workshop.tab.furnace": "熔爐",
+     "workshop.tab.element_furnace": "元素石爐",
+     "workshop.tab.resonance": "共鳴石台",
+-    "workshop.goods.other_running": "另一個標籤頁的商品任務正在運行",
++    "workshop.goods.other_running": "另一個分頁的商品任務正在執行",
+     "workshop.goods.charcoal_switch": " [換軟木/硬木]",
+     "workshop.goods.material_switch": " [換材料]",
+     "workshop.tab.textile": "紡織鋪",
+diff --git a/plugins/SpecialKiboDaily/locales/zh-TW.json b/plugins/SpecialKiboDaily/locales/zh-TW.json
+index 24c43ec..8efa809 100644
+--- a/plugins/SpecialKiboDaily/locales/zh-TW.json
++++ b/plugins/SpecialKiboDaily/locales/zh-TW.json
+@@ -4,12 +4,12 @@
+   "messages": {
+     "window.title": "奇波日報",
+     "status.waiting": "等待進入遊戲世界…",
+-    "status.date": "統計日期：{0}（本地日期，每天 04:00 自動重置）",
++    "status.date": "統計日期：{0}（本機日期，每天 04:00 自動重置）",
+     "status.total": "今日總獲得特殊奇波：{0} 隻",
+     "status.breakdown": "閃光 {0} · 星彩 {1} · 異色 {2} · 閃光星彩 {3} · 閃光異色 {4}",
+     "status.none": "今天還沒有新獲得特殊奇波",
+     "status.baseline": "已建立基線：當前已有的 {0} 隻特殊奇波不計入今日，之後新獲得的才會累計",
+-    "status.help": "首次運行先給已有特殊奇波建基線；數據跨重啟保存，之後新獲得的才計數 · 擊殺統計從本版本更新後開始",
++    "status.help": "第一次執行先為已有的特殊奇波建立基準；資料重新啟動後仍保留，之後新獲得的才計數 · 擊殺統計從本版更新後開始",
+     "status.now": "現在時間：{0}",
+     "status.reset_in": "距離下次 04:00 重置：{0}",
+     "status.normal_kills": "今日擊殺普通奇波：{0} 隻",
+@@ -36,8 +36,8 @@
+     "type.other": "特殊",
+     "page.normal": "野生奇波",
+     "page.eggs": "孵蛋奇波",
+-    "normal.no_six": "這隻普通奇波暫無六維數據",
+-    "plugin.description": "記錄每天新獲得的特殊奇波、普通奇波與孵蛋奇波，按本地日期 04:00 自動重置",
++    "normal.no_six": "這隻普通奇波暫無六維資料",
++    "plugin.description": "記錄每天新獲得的特殊奇波、普通奇波與孵蛋奇波，依本機日期 04:00 自動重置",
+     "detail.six": "六維",
+     "detail.mount_speed": "坐騎速度：{0}",
+     "detail.speed_multiplier": "速度倍率：{0}%",

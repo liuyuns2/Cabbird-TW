@@ -1,0 +1,71 @@
+diff --git a/cmake/CabbirdBuiltinPlugins.cmake b/cmake/CabbirdBuiltinPlugins.cmake
+index 7ecdc5d..131107f 100644
+--- a/cmake/CabbirdBuiltinPlugins.cmake
++++ b/cmake/CabbirdBuiltinPlugins.cmake
+@@ -112,6 +112,13 @@ cabbird_add_plugin(ModelSwap
+ target_link_libraries(ModelSwap PRIVATE nlohmann_json::nlohmann_json)
+ target_compile_options(ModelSwap PRIVATE /utf-8)
+ 
++cabbird_add_plugin(DormOutfit
++    SOURCES plugins/DormOutfit/plugin.cpp
++    MANIFEST plugins/DormOutfit/manifest.json
++    PACKAGE_NAME DormOutfit)
++target_link_libraries(DormOutfit PRIVATE nlohmann_json::nlohmann_json)
++target_compile_options(DormOutfit PRIVATE /utf-8)
++
+ cabbird_add_plugin(SpecialDormOutfit
+     SOURCES plugins/SpecialDormOutfit/plugin.cpp
+     MANIFEST plugins/SpecialDormOutfit/manifest.json
+diff --git a/cmake/RemoveRetiredPluginPackages.cmake b/cmake/RemoveRetiredPluginPackages.cmake
+index 5ecfe65..5603426 100644
+--- a/cmake/RemoveRetiredPluginPackages.cmake
++++ b/cmake/RemoveRetiredPluginPackages.cmake
+@@ -4,7 +4,9 @@ if(NOT CABBIRD_PLUGIN_ROOT)
+     message(FATAL_ERROR "Retired package cleanup requires a plugin root")
+ endif()
+ file(REAL_PATH "${CABBIRD_PLUGIN_ROOT}" cabbird_plugin_root)
+-foreach(cabbird_retired_package IN ITEMS DormOutfit SpecialDormOutfit SpecialOutfit)
++# This build keeps DormOutfit and AppearanceTools, which upstream retired. The old SpecialDormOutfit
++# folders still go: that plugin now installs as SpecialAppearanceandOpacity.
++foreach(cabbird_retired_package IN ITEMS SpecialDormOutfit SpecialOutfit)
+     set(cabbird_package "${cabbird_plugin_root}/${cabbird_retired_package}")
+     if(NOT EXISTS "${cabbird_package}" AND NOT IS_SYMLINK "${cabbird_package}")
+         continue()
+diff --git a/docs/user-guide/built-in-plugins.md b/docs/user-guide/built-in-plugins.md
+index 45ab36a..75f9a42 100644
+--- a/docs/user-guide/built-in-plugins.md
++++ b/docs/user-guide/built-in-plugins.md
+@@ -992,8 +992,7 @@ v0.2.0 提供 9 套内建方案，按角色定弦（0～6 弦）调整连段。
+ 
+ ## 旧插件限制
+ 
+-新宿主拒绝所有版本的 `cabbird.dorm-outfit`（源码保留在 `plugins/DormOutfit/`，以 `ARCHIVED.md` 标记归档），不再构建或发布这个包。
+-本整合版保留 `cabbird.appearance-tools`（外观与角色试用），照常构建和发布。
++上游已停用 `cabbird.dorm-outfit`（宿舍外观外穿）和 `cabbird.appearance-tools`（外观与角色试用）；本整合版保留这两个插件，照常构建和发布，宿主也不拒绝加载。
+ `cabbird.combat-tools` 与 `cabbird.special-dorm-outfit` 最低为 1.2.0，`cabbird.damage-replay` 最低为 1.1.0。
+ 限制由宿主同时检查包 manifest 和 DLL 描述符，包版本与 DLL 版本必须一致，适用于首次加载与热重载。
+ 修改 manifest 版本或插件目录名不会使旧 DLL 获准加载。
+diff --git a/plugins/DormOutfit/ARCHIVED.md b/plugins/DormOutfit/ARCHIVED.md
+index ca3f834..36a3f72 100644
+--- a/plugins/DormOutfit/ARCHIVED.md
++++ b/plugins/DormOutfit/ARCHIVED.md
+@@ -2,3 +2,5 @@
+ 
+ DormOutfit 仅保留源码，不参与构建和发布
+ 宿主拒绝加载所有版本的 `cabbird.dorm-outfit`
++
++本整合版例外：DormOutfit 照常构建和发布，宿主也不拒绝加载。
+diff --git a/src/plugin/plugin_load_policy.cpp b/src/plugin/plugin_load_policy.cpp
+index 451fe10..f849c51 100644
+--- a/src/plugin/plugin_load_policy.cpp
++++ b/src/plugin/plugin_load_policy.cpp
+@@ -5,9 +5,6 @@
+ namespace cabbird {
+ 
+ std::string PluginLoadPolicyError(std::string_view id, std::string_view version) {
+-    if (id == "cabbird.dorm-outfit") {
+-        return "plugin has been retired by this host: " + std::string(id);
+-    }
+     std::string_view minimum;
+     if (id == "cabbird.combat-tools" || id == "cabbird.special-dorm-outfit") minimum = "1.2.0";
+     else if (id == "cabbird.damage-replay") minimum = "1.1.0";
