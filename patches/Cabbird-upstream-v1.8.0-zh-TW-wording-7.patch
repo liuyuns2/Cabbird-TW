@@ -1,0 +1,145 @@
+diff --git a/plugins/AutoGift/locales/zh-TW.json b/plugins/AutoGift/locales/zh-TW.json
+index 0cc0104..60abcc5 100644
+--- a/plugins/AutoGift/locales/zh-TW.json
++++ b/plugins/AutoGift/locales/zh-TW.json
+@@ -6,7 +6,7 @@
+     "plugin.description": "為勾選角色批次贈送好感禮物，支援偏好優先、滿級防溢出與每日上限保護",
+     "action.start": "開始送禮",
+     "action.stop": "停止",
+-    "action.scan": "重新整理",
++    "action.scan": "刷新",
+     "action.select_unfinished": "全選未滿級",
+     "action.clear_selection": "清空",
+     "strategy.label": "送禮策略",
+@@ -26,6 +26,6 @@
+     "hero.row": "{0}  Lv.{1}/{2}  今日 {3}/{4}",
+     "hero.row_unlimited": "{0}  Lv.{1}/{2}  今日 {3}",
+     "hero.need_exp": "距滿級 {0}",
+-    "hero.empty": "尚未讀取到角色列表，請進遊戲後點擊重新整理"
++    "hero.empty": "尚未讀取到角色列表，請進遊戲後按「刷新」"
+   }
+ }
+diff --git a/plugins/ButterflyBatExtermination/locales/zh-TW.json b/plugins/ButterflyBatExtermination/locales/zh-TW.json
+index 05dcf4a..6f851d9 100644
+--- a/plugins/ButterflyBatExtermination/locales/zh-TW.json
++++ b/plugins/ButterflyBatExtermination/locales/zh-TW.json
+@@ -2,11 +2,11 @@
+   "schemaVersion": 1,
+   "locale": "zh-TW",
+   "messages": {
+-    "window.title": "蝴蝶/蝙蝠滅殺計劃",
++    "window.title": "蝴蝶/蝙蝠滅殺計畫",
+     "plugin.description": "全圖傳送循環刷取小浮蝶 浮蝶 幻蝶 小夜蝠 夜蝠 影蝠的固定刷新點 只殺普通奇波 特殊奇波一律不殺",
+     "button.start": "開始循環",
+     "button.stop": "停止循環",
+-    "phase.idle": "空閒",
++    "phase.idle": "閒置",
+     "phase.scan": "掃描點位",
+     "phase.travel": "傳送中",
+     "phase.settle": "等待刷新",
+@@ -22,14 +22,14 @@
+     "settings.respawn_wait": "刷新等待 秒",
+     "settings.kill_interval": "攻擊輪間隔 秒",
+     "settings.max_hits": "單目標段數",
+-    "log.error": "蝴蝶/蝙蝠滅殺計劃出錯：{0}",
++    "log.error": "蝴蝶/蝙蝠滅殺計畫出錯：{0}",
+     "log.started": "循環已開始",
+     "log.stopped": "循環已停止",
+     "log.teleport_failed": "傳送被拒絕：{0}",
+     "log.strike_diag": "傷害自檢 目標 {0} 命中 {1} 擊殺 {2} 血量 {3} 到 {4} 上限 {5}",
+     "log.travel_failed": "傳送到點超時或失敗",
+     "log.point_done": "點位已清空 累計擊殺 {0}",
+-    "log.no_points": "蝴蝶點位數據不可用",
+-    "log.save": "蝴蝶/蝙蝠滅殺計劃設定保存失敗"
++    "log.no_points": "蝴蝶點位資料無法使用",
++    "log.save": "蝴蝶/蝙蝠滅殺計畫設定儲存失敗"
+   }
+ }
+diff --git a/plugins/EquipHelper/locales/zh-TW.json b/plugins/EquipHelper/locales/zh-TW.json
+index 002ceac..24e073b 100644
+--- a/plugins/EquipHelper/locales/zh-TW.json
++++ b/plugins/EquipHelper/locales/zh-TW.json
+@@ -103,7 +103,7 @@
+     "error.smelt-limit": "已達熔煉上限",
+     "error.code": "伺服器回傳碼 {0}",
+     "error.reconcile": "強化前後與配表不符，請重新掃描",
+-    "error.fatal": "消耗了受保護的靈粹，強化已鎖定，直到插件重載",
++    "error.fatal": "消耗了受保護的靈粹，強化已鎖定，直到重新載入插件",
+     "error.level": "已回應但等級沒有 +1，請重新掃描",
+     "op.upgrade": "強化",
+     "tab.enhance": "綠裝強化",
+@@ -127,7 +127,7 @@
+     "filter.cat-piggy": "存錢筒（已強化白綠裝）",
+     "filter.particle-type": "微粒類型（不選 = 全部）",
+     "m2.disabled": "綠裝強化已停用：成本資產載入失敗",
+-    "m2.fatal": "!! 致命：物品 {2} 上的靈粹 {0} 減少了 {1}；強化已鎖定，直到插件重載",
++    "m2.fatal": "!! 致命：物品 {2} 上的靈粹 {0} 減少了 {1}；強化已鎖定，直到重新載入插件",
+     "m2.running": "執行中，設定已鎖定",
+     "m2.target": "目標等級",
+     "m2.target-max": "+5（滿級）",
+@@ -187,7 +187,7 @@
+     "error.in-battle": "處於戰鬥狀態，無法強化，脫戰後再試",
+     "tab.overflow": "防溢出",
+     "m6.disabled": "隨身做綠裝已停用：製作資料表載入失敗",
+-    "m6.fatal": "!! 強化已致命鎖定，一鍵防溢出已停用，直到插件重載",
++    "m6.fatal": "!! 強化已致命鎖定，一鍵防溢出已停用，直到重新載入插件",
+     "m6.reuse": "目標等級、微粒、保留線和靈粹保留沿用綠裝強化頁的設定",
+     "m6.mute-popup": "隱藏製作完成獎勵視窗",
+     "m6.piece": "{0}（{1}）×{2}",
+@@ -203,7 +203,7 @@
+     "m6.interval": "檢查間隔（秒）",
+     "m6.trigger": "觸發門檻（上限百分比）",
+     "m6.scan-timeout": "掃描等待逾時（秒）",
+-    "m6.retry-delay": "瞬時失敗後重試延時（秒）",
++    "m6.retry-delay": "瞬時失敗後重試延遲（秒）",
+     "m6.watch-note": "自動執行不需確認；忙碌、戰鬥中或上次自動失敗時會暫緩",
+     "m6.auto-failed": "上次自動執行失敗，請先手動執行一次成功以恢復自動",
+     "m6.retry-wait": "上次自動執行遇到瞬時失敗，將自動重試，每次間隔略微加長，不會永久暫停",
+diff --git a/plugins/HomeAutomation/locales/zh-TW.json b/plugins/HomeAutomation/locales/zh-TW.json
+index ca97455..0b66d78 100644
+--- a/plugins/HomeAutomation/locales/zh-TW.json
++++ b/plugins/HomeAutomation/locales/zh-TW.json
+@@ -327,7 +327,7 @@
+     "workshop.hatch.affix_shiny_rate": "【閃光機率+】",
+     "settings.clear_seed_warehouse": "一鍵清空種子倉庫",
+     "cabin.title": "種子倉庫",
+-    "cabin.slot_empty": "待添加",
++    "cabin.slot_empty": "待新增",
+     "cabin.start": "開始",
+     "cabin.applying": "正在寫入種子倉庫…",
+     "cabin.log": "種子倉庫日誌",
+diff --git a/plugins/KiboSkillAuto/locales/zh-TW.json b/plugins/KiboSkillAuto/locales/zh-TW.json
+index 0c7192e..bcca97c 100644
+--- a/plugins/KiboSkillAuto/locales/zh-TW.json
++++ b/plugins/KiboSkillAuto/locales/zh-TW.json
+@@ -87,7 +87,7 @@
+     "script.dungeon_diag": "副本檢索診斷: {0}",
+     "script.export_hint": "匯出檔案（插件狀態目錄）: dungeon_scan.txt",
+     "view.no_house": "小屋沒有",
+-    "col.acq": "獲取途徑",
++    "col.acq": "取得途徑",
+     "wf.acq_summary": "缺失可補：蛋可補 {0} 隻（可立即孵 {3} 隻）· 可進化 {1} 隻 · 只能孵蛋 {4} 隻 · 可嘗試捕捉 {2} 隻",
+     "wf.periodic_boss_summary": "週期Boss奇波（每週一/週四刷新，也可孵蛋，尚缺 {0} 隻）",
+     "wf.special_boss_summary": "特殊Boss奇波（每週星結1次，也可孵蛋，尚缺 {0} 隻）",
+@@ -124,7 +124,7 @@
+     "acq.world_capture": "可捕捉",
+     "acq.hatch_only": "只能孵化(需手孵)",
+     "acq.egg": "蛋可補",
+-    "acq.no_path": "無獲取途徑",
++    "acq.no_path": "無取得途徑",
+     "hint.all_done": "自動掛機完成：全部圖鑑的奇波主動技能任務已完成，沒有待辦",
+     "hint.remaining": "自動掛機完成：仍有 {0} 種無小屋圖鑑未補齊",
+     "hint.gift_title": "【好感度 / 劇情任務】",
+diff --git a/plugins/SpecialKiboMarkers/locales/zh-TW.json b/plugins/SpecialKiboMarkers/locales/zh-TW.json
+index 3d17d7f..eafa917 100644
+--- a/plugins/SpecialKiboMarkers/locales/zh-TW.json
++++ b/plugins/SpecialKiboMarkers/locales/zh-TW.json
+@@ -37,7 +37,7 @@
+     "error.report-timeout": "8 秒內未捕獲目前角色的位置回報（CSProtoStateUpdate）",
+     "error.control": "角色控制超過 8 秒未恢復，掃描已停止",
+     "hint.map-sync": "在大世界掃描完成後，大地圖會同步顯示這些特殊奇波標記",
+-    "option.map-teleport": "大地圖點擊傳送（Alt + 左鍵）",
++    "option.map-teleport": "大地圖點選傳送（Alt + 左鍵）",
+     "log.map-teleport-start": "大地圖傳送：前往 ({0}, {1}, {2})",
+     "log.map-teleport-complete": "大地圖傳送：已抵達",
+     "log.map-teleport-failed": "大地圖傳送失敗：{0}",
